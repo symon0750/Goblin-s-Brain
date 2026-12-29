@@ -1,7 +1,7 @@
 # Goblin Android (Uso Pessoal) — Especificação Funcional e Técnica
 
 > **Estado do projeto:** Pré-implementação (documentação técnica e planejamento concluídos; implementação ainda **não autorizada**).  
-> **Versão da especificação:** 1.1 (Revisão crítica pré-implementação; incorpora integralmente a Especificação Funcional v0.1).  
+> **Versão da especificação:** 1.1 — Ajustes finais de consistência pré-implementação (incorpora integralmente a Especificação Funcional v0.1).  
 > **Última revisão documental:** 2026-12-29.  
 > **Plataforma:** Android nativo (Kotlin, Jetpack Compose, Room, SQLite).  
 > **Escopo desta execução:** Exclusivamente documental neste `README.md`. Nenhum código-fonte, layout, banco de dados, migração, dependência ou configuração foi alterado.
@@ -795,6 +795,8 @@ classDiagram
         +LocalDate? scheduledCursorDate
         +LocalDate? lastGeneratedDate
         +LocalDate? catchupSkippedThroughDate
+        +String? previousRuleId
+        +String? replacedByRuleId
         +List~TemplateSubtask~ templateSubtasks
     }
 
@@ -930,6 +932,7 @@ erDiagram
     TASKS ||--o{ SUBTASKS : "possui árvore"
     SUBTASKS ||--o{ SUBTASKS : "FK composta (parent_subtask_id, task_id)"
     RECURRENCE_RULES ||--o{ RECURRENCE_TEMPLATE_SUBTASKS : "define molde"
+    RECURRENCE_RULES |o--o| RECURRENCE_RULES : "substituída por agendamento (SET NULL)"
     RECURRENCE_TEMPLATE_SUBTASKS ||--o{ RECURRENCE_TEMPLATE_SUBTASKS : "FK composta (parent, rule_id)"
     RECURRENCE_RULES ||--o{ TASKS : "origina ocorrências (SET NULL)"
     TASKS |o--o{ EXECUTION_SESSIONS : "registra sessões (SET NULL)"
@@ -1006,10 +1009,12 @@ erDiagram
         text due_time_local
         int revision
         int is_active
-        int generated_count "linhas materializadas em tasks"
-        text scheduled_cursor_date "última data avaliada"
-        text last_generated_date "última data materializada"
+        int generated_count "linhas materializadas nesta regra"
+        text scheduled_cursor_date "última data avaliada nesta regra"
+        text last_generated_date "última data materializada nesta regra"
         text catchup_skipped_through_date "lacuna de catch-up se houver"
+        text previous_rule_id FK "série anterior se houve troca de agendamento"
+        text replaced_by_rule_id FK "nova série substituta (SET NULL)"
         int ended_at_ms
         int created_at_ms
         int updated_at_ms
@@ -1192,24 +1197,29 @@ sequenceDiagram
     UC->>DB: loadActiveRulesWithTemplates() [Dispatchers.IO]
     DB-->>UC: List<RecurrenceRuleWithSubtasks>
     loop Para cada regra ativa
-        UC->>DB: loadExistingOccurrenceDates(rule.id)
-        DB-->>UC: Set<LocalDate> (ACTIVE, COMPLETED, SKIPPED e DELETED)
-        UC->>Calc: computeScheduledOccurrences(rule, cursorStart, windowEnd)
-        Calc-->>UC: Lista ordenada de (occurrenceDate, occurrenceIndex) até end_date/max_occurrences
-        UC->>UC: Aplica teto MAX_CATCHUP_OCCURRENCES = 30 (mantém as 30 mais recentes <= hoje)
-        opt Existem datas faltantes
-            UC->>DB: beginTransaction()
-            loop Para cada (missingDate, ordinalIndex)
-                UC->>DB: INSERT OR IGNORE INTO tasks (..., occurrence_date, due_date=missingDate, occurrence_index=ordinalIndex, status='ACTIVE')
-                alt Linha inserida (changes == 1)
-                    UC->>DB: Clona RECURRENCE_TEMPLATE_SUBTASKS -> SUBTASKS (is_completed=0)
-                    UC->>DB: Incrementa generated_count e atualiza last_generated_date
-                else Já existia (UNIQUE constraint)
-                    UC->>UC: Ignora silenciosamente (idempotência)
+        UC->>UC: cursorExclusive = rule.scheduledCursorDate
+        alt cursorExclusive != null && todayLocalDate <= cursorExclusive
+            UC->>UC: No-op para esta regra (não reavalia nem duplica T0)
+        else Avaliar datas > cursorExclusive até todayLocalDate
+            UC->>DB: loadExistingOccurrenceDates(rule.id)
+            DB-->>UC: Set<LocalDate> (ACTIVE, COMPLETED, SKIPPED e DELETED)
+            UC->>Calc: computeScheduledOccurrences(rule, cursorExclusive, todayLocalDate)
+            Calc-->>UC: Lista ordenada de (occurrenceDate, occurrenceIndex) até end_date/max_occurrences
+            UC->>UC: Aplica teto MAX_CATCHUP_OCCURRENCES = 30 (mantém as 30 mais recentes <= hoje)
+            opt Existem datas faltantes
+                UC->>DB: beginTransaction()
+                loop Para cada (missingDate, ordinalIndex)
+                    UC->>DB: INSERT OR IGNORE INTO tasks (..., occurrence_date, due_date=missingDate, occurrence_index=ordinalIndex, status='ACTIVE')
+                    alt Linha inserida (changes == 1)
+                        UC->>DB: Clona RECURRENCE_TEMPLATE_SUBTASKS -> SUBTASKS (is_completed=0)
+                        UC->>DB: Incrementa generated_count e atualiza last_generated_date
+                    else Já existia (UNIQUE constraint)
+                        UC->>DB: Ignora silenciosamente (idempotência)
+                    end
                 end
+                UC->>DB: Atualiza scheduled_cursor_date = todayLocalDate e catchup_skipped_through_date (se houve corte)
+                UC->>DB: commitTransaction()
             end
-            UC->>DB: Atualiza scheduled_cursor_date e catchup_skipped_through_date (se houve corte)
-            UC->>DB: commitTransaction()
         end
     end
     UC-->>App: MaterializationSummary(createdCount, overdueCount, skippedGapCount)
@@ -1294,17 +1304,17 @@ sequenceDiagram
     participant DB as Room Database (@Transaction)
 
     User->>UI: Marca ocorrência Occ#1 como concluída
-    UI->>VM: onCompleteTask(taskId = Occ#1, activeSessionId opcional)
-    VM->>UC: invoke(taskId = Occ#1, activeSessionId)
+    UI->>VM: onCompleteTask(taskId = Occ#1)
+    VM->>UC: invoke(taskId = Occ#1)
     UC->>DB: beginTransaction()
     UC->>DB: UPDATE tasks SET status='COMPLETED', completed_at_ms=now, updated_at_ms=now WHERE id = Occ#1
-    alt Existia sessão RUNNING/PAUSED para Occ#1
-        UC->>DB: UPDATE execution_sessions SET state='COMPLETED', ended_at_ms=now, accumulated_elapsed_seconds=final WHERE id = activeSessionId
-    else Conclusão direta pelo Magic ToDo (sem timer)
-        UC->>DB: INSERT INTO execution_sessions (..., state='COMPLETED', actual/accumulated=0, started_at_ms=now, ended_at_ms=now)
+    UC->>DB: Busca sessão aberta (SELECT ... FROM execution_sessions WHERE task_id = Occ#1 AND state IN ('RUNNING','PAUSED'))
+    opt Existe sessão aberta iniciada pelo Taskmaster para Occ#1
+        UC->>DB: UPDATE execution_sessions SET state='COMPLETED', ended_at_ms=now, last_resumed_at_ms=NULL, paused_at_ms=NULL, accumulated_elapsed_seconds=final WHERE id = openSession.id
     end
+    Note over UC,DB: Conclusão direta pelo Magic ToDo SEM sessão aberta<br/>atualiza apenas `tasks` — NÃO cria registro artificial<br/>em `execution_sessions`.
     UC->>DB: commitTransaction()
-    Note over DB: Occ#2, Occ#N e RECURRENCE_RULES permanecem INALTERADAS.<br/>Subtarefas de Occ#1 ficam congeladas como histórico.<br/>Se Occ#1 for excluída depois, execution_sessions mantém snapshots via SET NULL.
+    Note over DB: Occ#2, Occ#N e RECURRENCE_RULES permanecem INALTERADAS.<br/>Subtarefas de Occ#1 ficam congeladas como histórico.<br/>Se Occ#1 for excluída depois, eventual sessão já registrada mantém snapshots via SET NULL.
     DB-->>UI: Flow emite estado atualizado nas duas ferramentas
 ```
 
@@ -1358,11 +1368,13 @@ sequenceDiagram
 | `due_time_local` | TEXT | SIM | `HH:mm` opcional para priorização no Taskmaster |
 | `revision` | INTEGER | NÃO | Incrementado a cada alteração da definição/subtarefas template (começa em `1`) |
 | `is_active` | INTEGER | NÃO | `1` ativa, `0` encerrada (`CHECK IN (0,1)`) |
-| `generated_count` | INTEGER | NÃO | Contagem **informativa** de linhas fisicamente materializadas em `tasks` para a regra (inclui `ACTIVE`, `COMPLETED`, `SKIPPED` e `DELETED`) |
-| `scheduled_cursor_date` | TEXT | SIM | Última data agendada do calendário já avaliada pela rotina de materialização (inclui datas puladas por teto de recuperação) |
-| `last_generated_date` | TEXT | SIM | Última `occurrence_date` fisicamente inserida em `tasks` |
+| `generated_count` | INTEGER | NÃO | Contagem **informativa** de linhas fisicamente materializadas em `tasks` **exclusivamente para esta regra** (inclui `T0` na conversão e ocorrências `ACTIVE`, `COMPLETED`, `SKIPPED` e `DELETED`) |
+| `scheduled_cursor_date` | TEXT | SIM | Última data civil agendada do calendário **desta regra** já avaliada (na conversão de `T0`, inicializa com `start_date`; em novas séries substitutas, inicia `NULL`) |
+| `last_generated_date` | TEXT | SIM | Última `occurrence_date` fisicamente inserida/associada em `tasks` **para esta regra** (na conversão de `T0`, inicializa com `start_date`) |
 | `catchup_skipped_through_date` | TEXT | SIM | Preenchida quando o teto `MAX_CATCHUP_OCCURRENCES` omite datas antigas; permite ao usuário pedir materialização posterior |
-| `ended_at_ms` | INTEGER | SIM | Quando encerrada explicitamente |
+| `previous_rule_id` | TEXT | SIM | FK → `recurrence_rules(id)` `ON DELETE SET NULL` — aponta para a série encerrada quando esta regra foi criada por alteração de agendamento |
+| `replaced_by_rule_id` | TEXT | SIM | FK → `recurrence_rules(id)` `ON DELETE SET NULL` — aponta para a nova série substituta quando esta regra foi encerrada por alteração de agendamento |
+| `ended_at_ms` | INTEGER | SIM | Quando encerrada explicitamente ou substituída por alteração de agendamento |
 | `created_at_ms` | INTEGER | NÃO | Epoch UTC |
 | `updated_at_ms` | INTEGER | NÃO | Epoch UTC |
 
@@ -1428,12 +1440,12 @@ sequenceDiagram
 > **Integridade da árvore:** `UNIQUE (id, task_id)` suporta a FK composta, garantindo no SQLite que uma subtarefa **nunca** tenha como pai um registro de outra tarefa ou ocorrência. Ciclos dentro da mesma tarefa são bloqueados no domínio.
 
 #### `execution_sessions` (sessões de execução do Taskmaster + histórico imutável)
-Substitui a tabela anterior `execution_history`, unificando persistência confiável do temporizador (sobrevive a pausa e *process death*) com histórico imutável de execuções:
+Substitui a tabela anterior `execution_history`, unificando persistência confiável do temporizador (sobrevive a pausa e *process death*) com histórico imutável de execuções. **Somente execuções iniciadas pelo Taskmaster criam registros nesta tabela** — conclusões diretas pelo Magic ToDo sem sessão ativa apenas atualizam `tasks` e **não** criam sessão artificial com duração zero.
 
 | Coluna | Tipo | Nulo | Restrições / Descrição |
 |---|---|---|---|
 | `id` | TEXT | NÃO | PK (UUID v4) |
-| `task_id` | TEXT | SIM | FK → `tasks(id)` **`ON DELETE SET NULL`** (impede perda acidental de histórico se a tarefa for removida fisicamente) |
+| `task_id` | TEXT | SIM | FK → `tasks(id)` **`ON DELETE SET NULL`** (impede perda acidental de histórico se a tarefa for removida fisicamente após encerramento da sessão) |
 | `subtask_id` | TEXT | SIM | FK → `subtasks(id)` `ON DELETE SET NULL` |
 | `task_title_snapshot` | TEXT | NÃO | Título da tarefa no momento da sessão |
 | `task_list_name_snapshot` | TEXT | NÃO | Nome da lista no momento da sessão |
@@ -1441,20 +1453,26 @@ Substitui a tabela anterior `execution_history`, unificando persistência confi�
 | `occurrence_date_snapshot` | TEXT | SIM | `occurrence_date` se era ocorrência recorrente |
 | `state` | TEXT | NÃO | `RUNNING`, `PAUSED`, `COMPLETED`, `INTERRUPTED`, `ABANDONED` |
 | `estimated_minutes_snapshot` | INTEGER | SIM | Estimativa vigente no início da sessão |
-| `planned_duration_seconds` | INTEGER | NÃO | Duração planejada do temporizador (`>= 0`; `0` em conclusão direta sem timer) |
+| `planned_duration_seconds` | INTEGER | NÃO | Duração planejada do temporizador iniciada no Taskmaster (`>= 0`) |
 | `accumulated_elapsed_seconds` | INTEGER | NÃO | Segundos acumulados até a última pausa/término (`>= 0`) |
 | `started_at_ms` | INTEGER | NÃO | Início da sessão |
-| `last_resumed_at_ms` | INTEGER | SIM | Última retomada (preenchido enquanto `RUNNING`, `NULL` se `PAUSED`) |
+| `last_resumed_at_ms` | INTEGER | SIM | Última retomada (preenchido enquanto `RUNNING`, `NULL` se `PAUSED` ou finalizada) |
 | `paused_at_ms` | INTEGER | SIM | Preenchido enquanto `PAUSED` |
 | `ended_at_ms` | INTEGER | SIM | `NULL` enquanto aberta; preenchido ao finalizar (`COMPLETED`/`INTERRUPTED`/`ABANDONED`) |
 
 **Diferenciação explícita dos 4 estados/conceitos de execução:**
 1. **Sessão em andamento (`state = 'RUNNING'`):** única sessão aberta com `last_resumed_at_ms != NULL` e `ended_at_ms = NULL`. Tempo atual = `accumulated_elapsed_seconds + ((now - last_resumed_at_ms) / 1000)`.
 2. **Sessão pausada (`state = 'PAUSED'`):** única sessão aberta com `paused_at_ms != NULL`, `last_resumed_at_ms = NULL` e `ended_at_ms = NULL`. Tempo exibido permanece congelado em `accumulated_elapsed_seconds`.
-3. **Sessão finalizada (`state IN ('COMPLETED', 'INTERRUPTED', 'ABANDONED')`):** imutável, com `ended_at_ms != NULL` e `last_resumed_at_ms = NULL`.
+3. **Sessão finalizada (`state IN ('COMPLETED', 'INTERRUPTED', 'ABANDONED')`):** imutável, com `ended_at_ms != NULL`, `last_resumed_at_ms = NULL` e `paused_at_ms = NULL`.
 4. **Histórico de execuções anteriores:** consulta somente-leitura filtrando `state IN ('COMPLETED', 'INTERRUPTED', 'ABANDONED')`, ordenada por `ended_at_ms DESC` e paginada (`LIMIT 50`).
 
-> **Restrição parcial:** índice único baseado em expressão no SQLite, criado em `RoomDatabase.Callback.onCreate` / migração versionada (`CREATE UNIQUE INDEX idx_execution_sessions_single_open ON execution_sessions((CASE WHEN state IN ('RUNNING', 'PAUSED') THEN 1 ELSE NULL END))`), garantindo no máximo **uma sessão aberta** por vez no Taskmaster (valores `NULL` de sessões finalizadas não conflitam). As transições de estado também executam dentro de `@Transaction` no repositório.
+> **Invariante de integridade (proibição de sessão aberta órfã):**
+> - **Nenhuma operação** (exclusão física de tarefa avulsa, tombstone `DELETED`/`SKIPPED` de ocorrência, encerramento de regra ou exclusão definitiva de regra recorrente) pode remover ou invalidar uma tarefa que possua sessão `RUNNING` ou `PAUSED` sem **resolver essa sessão primeiro na mesma `@Transaction`**:
+>   1. Consulta `execution_sessions` onde `task_id = :taskId AND state IN ('RUNNING', 'PAUSED')`.
+>   2. Em **conclusão** (inclusive se o usuário concluir no Magic ToDo uma tarefa que estava aberta no Taskmaster): calcula `accumulated_elapsed_seconds` final, grava `state = 'COMPLETED'`, `last_resumed_at_ms = NULL`, `paused_at_ms = NULL`, `ended_at_ms = now`, e atualiza `tasks.status = 'COMPLETED'`.
+>   3. Em **exclusão / ignorar / cancelamento** (após confirmação explícita na UI informando que há execução ativa): garante snapshots preenchidos, calcula `accumulated_elapsed_seconds` final, grava `state = 'INTERRUPTED'` (ou `'ABANDONED'` quando cancelada explicitamente pelo usuário), limpa `last_resumed_at_ms = NULL` e `paused_at_ms = NULL`, define `ended_at_ms = now`, e **somente então** remove fisicamente a tarefa ou aplica tombstone `DELETED`/`SKIPPED`.
+>   4. Ao sair de `RUNNING`/`PAUSED`, o índice único libera imediatamente o slot para uma nova sessão no Taskmaster sem deixar registros órfãos.
+> - **Restrição parcial:** índice único baseado em expressão no SQLite, criado em `RoomDatabase.Callback.onCreate` / migração versionada (`CREATE UNIQUE INDEX idx_execution_sessions_single_open ON execution_sessions((CASE WHEN state IN ('RUNNING', 'PAUSED') THEN 1 ELSE NULL END))`), garantindo no máximo **uma sessão aberta** por vez no Taskmaster (valores `NULL` de sessões finalizadas não conflitam). As transições de estado também executam dentro de `@Transaction` no repositório.
 
 #### `task_templates` e `task_template_items` (`RF-001.21`)
 - `task_templates`: `id` (PK), `name`, `template_type` (`TASK` | `LIST`), `is_builtin` (`INTEGER 0/1`), `category_emoji`, `default_priority`, `default_estimate_minutes`, `created_at_ms`, `updated_at_ms`.
@@ -1487,7 +1505,7 @@ Substitui a tabela anterior `execution_history`, unificando persistência confi�
 | `tasks` | `IDX(status, due_date)` | Consulta de atrasadas e ranking do Taskmaster (`RF-004.8`, `RF-010.5`) |
 | `tasks` | `IDX(recurrence_rule_id, status, completed_at_ms)` | Histórico paginado por série recorrente (`RF-010.6`) |
 | `subtasks` | `UNIQUE(id, task_id)` + `IDX(task_id, parent_subtask_id, sort_order)` | Integridade da FK composta e carregamento da árvore |
-| `recurrence_rules` | `IDX(is_active, task_list_id)` | Varredura de materialização somente nas regras ativas |
+| `recurrence_rules` | `IDX(is_active, task_list_id)` + `IDX(previous_rule_id)` + `IDX(replaced_by_rule_id)` | Varredura somente nas regras ativas e linhagem entre séries substituídas |
 | `recurrence_template_subtasks` | `UNIQUE(id, rule_id)` + `IDX(rule_id, parent_template_subtask_id, sort_order)` | Integridade da FK composta e clonagem rápida do molde |
 | `task_template_items` | `UNIQUE(id, template_id)` | Integridade da FK composta de templates |
 | `execution_sessions` | `IDX(task_id, ended_at_ms)` | Histórico de execução por tarefa/ocorrência |
@@ -1498,10 +1516,10 @@ Substitui a tabela anterior `execution_history`, unificando persistência confi�
 ### 6.5. Estratégia de histórico e migrações
 
 - **Exclusão lógica vs física:**
-  - Tarefa avulsa excluída pelo usuário: removida fisicamente após confirmação/expiração do Undo; eventuais registros em `execution_sessions` são **preservados** via `ON DELETE SET NULL` e snapshots.
-  - Ocorrência recorrente excluída individualmente: marcada com **`status = 'DELETED'` e `deleted_at_ms`** (tombstone), e suas `subtasks` são removidas na mesma transação para economizar espaço, mantendo a linha mínima que impede recriação na mesma `occurrence_date`.
+  - Tarefa avulsa excluída pelo usuário: removida fisicamente após confirmação/expiração do Undo; se houver sessão `RUNNING`/`PAUSED`, ela é **obrigatoriamente finalizada como `INTERRUPTED` na mesma transação** antes do `DELETE`; registros históricos em `execution_sessions` são **preservados** via `ON DELETE SET NULL` e snapshots.
+  - Ocorrência recorrente excluída individualmente: eventual sessão `RUNNING`/`PAUSED` é finalizada como `INTERRUPTED` na mesma transação; a tarefa é marcada com **`status = 'DELETED'` e `deleted_at_ms`** (tombstone), e suas `subtasks` são removidas na mesma transação para economizar espaço, mantendo a linha mínima que impede recriação na mesma `occurrence_date`.
   - Ocorrência concluída (`COMPLETED`) ou ignorada (`SKIPPED`): preservada indefinidamente; nunca carregada na consulta padrão da lista ativa (apenas em filtros/aba de histórico com paginação `LIMIT 50`).
-  - Lista (`task_lists`) com histórico/regras: devido ao `ON DELETE RESTRICT`, **não** sofre `CASCADE` silencioso; o usuário arquiva (`is_archived = 1`) ou move/confirma a exclusão apenas de itens elegíveis.
+  - Lista (`task_lists`) com histórico/regras: devido ao `ON DELETE RESTRICT`, **não** sofre `CASCADE` silencioso; o usuário arquiva (`is_archived = 1`) ou move/confirma a exclusão apenas de itens elegíveis (resolvendo antes qualquer sessão aberta).
 - **Migrações Room:**
   - `exportSchema = true` configurado no Gradle para gerar JSONs versionados (`app/schemas/`) em repositório.
   - Cada alteração futura de schema recebe `Migration(N, N+1)` explícita e aditiva sempre que possível.
@@ -1526,11 +1544,17 @@ Condição de término: opcional via `end_date` (inclusiva) **ou** `max_occurren
 ### 7.2. Ciclo de vida da tarefa original ao tornar-se recorrente
 
 Quando o usuário configura recorrência em uma tarefa avulsa existente `T0` (com subtarefas `S1..Sn`):
-1. Em uma única `@Transaction`, cria-se `recurrence_rules` (`R1`, `revision = 1`) copiando título, notas, categoria, prioridade e estimativa de `T0`.
+1. Em uma única `@Transaction`, cria-se `recurrence_rules` (`R1`) copiando título, notas, categoria, prioridade e estimativa de `T0`, com estado inicial coerente para `T0`:
+   - `revision = 1`, `is_active = 1`, `previous_rule_id = NULL`, `replaced_by_rule_id = NULL`.
+   - **`generated_count = 1`** (contabiliza `T0`, já materializada fisicamente em `tasks`).
+   - **`last_generated_date = start_date`** (data de materialização de `T0`).
+   - **`scheduled_cursor_date = start_date`** (marca `start_date` como já avaliada; assim, a primeira execução de `MaterializeRecurrencesUseCase` avalia apenas datas **estritamente posteriores** a `start_date`, nunca duplicando `T0` — inclusive se `start_date` for hoje ou futura).
+   - `catchup_skipped_through_date = NULL`.
 2. Todas as subtarefas `S1..Sn` de `T0` são copiadas em ordem topológica para `recurrence_template_subtasks` ligadas a `R1` (sem alterar as `subtasks` existentes de `T0`).
-3. A própria tarefa `T0` **torna-se a ocorrência #1 (`occurrence_index = 1`)**: recebe `recurrence_rule_id = R1`, `rule_snapshot_title = template_title`, `occurrence_date = start_date`, `due_date = start_date` (caso `T0.due_date` fosse nulo), `source_rule_revision = 1` e `is_detached_override = 0`.
+3. A própria tarefa `T0` **torna-se a ocorrência #1 (`occurrence_index = 1`)**: recebe `recurrence_rule_id = R1`, `rule_snapshot_title = template_title`, `occurrence_date = start_date`, `due_date = T0.due_date ?: start_date`, `source_rule_revision = 1` e `is_detached_override = 0`.
 4. Seu `id`, estado (`ACTIVE` ou já `COMPLETED`), sessões em `execution_sessions` e progresso das subtarefas são **integralmente preservados**. Se `T0` já estava `COMPLETED`, as próximas ocorrências nascem normalmente a partir da data seguinte da série.
 5. `recurrence_rules` **nunca** é listada como tarefa executável (`RN-004`). Se uma série ativa não possuir nenhuma ocorrência `ACTIVE` no momento, o usuário ainda pode gerenciá-la pelo painel contextual *"Séries recorrentes"* dentro do próprio Magic ToDo (não cria ferramenta separada).
+6. **Defesa em profundidade contra duplicação de `T0`:** (i) `scheduled_cursor_date = start_date` impede reavaliar a data 1; (ii) `existingOccurrenceDates` inclui `start_date`; (iii) `UNIQUE(recurrence_rule_id, occurrence_date)` + `INSERT OR IGNORE` bloqueiam no SQLite.
 
 ### 7.3. Geração sob demanda, `occurrence_index`, `generated_count` e recuperação limitada
 
@@ -1538,27 +1562,29 @@ Quando o usuário configura recorrência em uma tarefa avulsa existente `T0` (co
 - **Distinção entre `occurrence_date` e `due_date`:**
   - `occurrence_date` é a **identidade lógica imutável** da ocorrência na série (usada na chave `UNIQUE` e em tombstones `DELETED`).
   - `due_date` é o **prazo civil efetivo** (inicialmente igual a `occurrence_date`), editável individualmente sem permitir que a rotina idempotente recrie a data original.
-- **Integridade de `generated_count`, `occurrence_index` e `max_occurrences`:**
-  - `occurrence_index` (`1..N`) é calculado **matematicamente** a partir de `start_date` por `RecurrenceScheduleCalculator` (função pura determinística).
-  - `max_occurrences` **sempre** compara contra `occurrence_index`. Portanto, mesmo que ocorram tombstones `DELETED`, ocorrências `SKIPPED` ou datas omitidas por teto de recuperação, a série encerra exatamente no enésimo evento agendado.
-  - `generated_count` é apenas um contador informativo de linhas fisicamente inseridas em `tasks` (nunca controla o encerramento).
+- **Integridade de `generated_count`, `occurrence_index`, `max_occurrences` e `scheduled_cursor_date` (sempre por `rule_id`):**
+  - `occurrence_index` (`1..N`) é calculado **matematicamente** a partir de `rule.start_date` por `RecurrenceScheduleCalculator` (função pura determinística) e pertence **exclusivamente à série (`rule_id`)** — uma nova série criada por alteração de agendamento reinicia seu próprio `occurrence_index` em `1`.
+  - `max_occurrences` **sempre** compara contra `occurrence_index` daquela regra. Mesmo com tombstones `DELETED`, ocorrências `SKIPPED` ou datas omitidas por teto de recuperação, a série encerra exatamente no enésimo evento agendado.
+  - `generated_count` é apenas um contador informativo de linhas fisicamente inseridas/associadas em `tasks` **para aquela regra** (inclui `T0` na conversão; nunca controla o encerramento; reinicia em `0` em nova série de agendamento).
+  - `scheduled_cursor_date` registra a última data civil **daquela regra** já avaliada; datas futuras são buscadas **estritamente após** `scheduled_cursor_date` (`>` cursor e `<= hoje`), evitando reavaliar `T0` ou datas já processadas.
 - **Recuperação limitada de períodos atrasados (`MAX_CATCHUP_OCCURRENCES = 30`):**
-  - Se o dispositivo ficar meses sem abrir o app e houver mais de 30 ocorrências vencidas ainda não avaliadas entre `scheduled_cursor_date` e `hoje`, o sistema materializa **exatamente as 30 mais recentes (`<= hoje`)**, avança `scheduled_cursor_date` até `hoje` e grava em `catchup_skipped_through_date` a última data omitida.
+  - Se o dispositivo ficar meses sem abrir o app e houver mais de 30 ocorrências vencidas ainda não avaliadas entre `scheduled_cursor_date` (exclusiva) e `hoje`, o sistema materializa **exatamente as 30 mais recentes (`<= hoje`)**, avança `scheduled_cursor_date` até `hoje` e grava em `catchup_skipped_through_date` a última data omitida.
   - Um banner discreto no Magic ToDo informa a lacuna e oferece ação explícita *"Materializar período anterior"* (em lotes de 30) se o usuário quiser recuperá-lo; essas datas **não** são tratadas como concluídas nem excluídas.
 - **Gatilhos de execução de `MaterializeRecurrencesUseCase`:**
   1. Ao abrir ou retomar o app (`Lifecycle.ON_START`).
   2. Ao entrar no Magic ToDo ou Taskmaster.
-  3. Ao converter tarefa em recorrente ou editar uma regra recorrente.
+  3. Ao converter tarefa em recorrente, editar conteúdo ou criar nova série por alteração de agendamento.
   4. Ao detectar mudança de data/fuso horário do dispositivo (`ACTION_DATE_CHANGED` / verificação em `ON_START`).
 
 ### 7.4. Idempotência e atomicidade
 
-1. Carrega todas as `occurrence_date` já existentes da regra (`ACTIVE`, `COMPLETED`, `SKIPPED` e `DELETED`).
-2. `RecurrenceScheduleCalculator` gera pares `(occurrenceDate, occurrenceIndex)` entre `start_date` (ou `scheduled_cursor_date`) e `hoje`, respeitando `end_date`, `max_occurrences` e `timezone_id`.
-3. Aplica o corte `MAX_CATCHUP_OCCURRENCES = 30` se necessário (preservando os 30 pares mais recentes).
-4. Para cada par faltante, dentro de uma `@Transaction` Room, executa `INSERT OR IGNORE` em `tasks` protegido por `UNIQUE(recurrence_rule_id, occurrence_date)`.
-5. **Somente se** a inserção confirmar nova linha (`changes == 1`), clona `recurrence_template_subtasks` em ordem topológica para `subtasks` com `is_completed = 0` e novos UUIDs, e incrementa `generated_count`.
-6. Um crash no meio da operação faz rollback integral da transação SQLite — nunca cria ocorrência sem subtarefas nem duplicata.
+1. Se `rule.scheduled_cursor_date != null` e `hoje <= rule.scheduled_cursor_date`, a regra é pulada imediatamente (no-op; evita reavaliar `T0` e regras com `start_date` futura).
+2. Carrega todas as `occurrence_date` já existentes da regra (`ACTIVE`, `COMPLETED`, `SKIPPED` e `DELETED`).
+3. `RecurrenceScheduleCalculator` gera pares `(occurrenceDate, occurrenceIndex)` estritamente após `scheduled_cursor_date` (ou a partir de `start_date` quando `scheduled_cursor_date == null`) até `hoje`, respeitando `end_date`, `max_occurrences` e `timezone_id`.
+4. Aplica o corte `MAX_CATCHUP_OCCURRENCES = 30` se necessário (preservando os 30 pares mais recentes).
+5. Para cada par faltante, dentro de uma `@Transaction` Room, executa `INSERT OR IGNORE` em `tasks` protegido por `UNIQUE(recurrence_rule_id, occurrence_date)`.
+6. **Somente se** a inserção confirmar nova linha (`changes == 1`), clona `recurrence_template_subtasks` em ordem topológica para `subtasks` com `is_completed = 0` e novos UUIDs, incrementa `generated_count` e atualiza `last_generated_date`.
+7. Atualiza `scheduled_cursor_date = hoje` (e `catchup_skipped_through_date` se houve corte). Um crash no meio da operação faz rollback integral da transação SQLite — nunca cria ocorrência sem subtarefas nem duplicata.
 
 ### 7.5. Ocorrências atrasadas, ignoradas, excluídas e não materializadas (`RF-010.5`)
 
@@ -1569,14 +1595,15 @@ Quando o usuário configura recorrência em uma tarefa avulsa existente `T0` (co
 
 ### 7.6. Alterações na definição original vs. alterações individuais (comportamento determinístico)
 
-| Ação do usuário | Efeito em `recurrence_rules` | Efeito em passadas / concluídas / ignoradas / excluídas | Efeito em ocorrência `ACTIVE` de `hoje` | Efeito em `ACTIVE` futuras já materializadas (`> hoje`) |
+| Ação do usuário | Efeito em `recurrence_rules` | Efeito em passadas / `T0` / concluídas / ignoradas / excluídas | Efeito em ocorrência `ACTIVE` de `hoje` | Efeito em `ACTIVE` futuras já materializadas (`> hoje`) |
 |---|---|---|---|---|
 | **Editar somente uma ocorrência** (inclui reagendar `due_date`) | Nenhum | Nenhum | Atualiza somente a linha alvo; define `is_detached_override = 1`; **`occurrence_date` permanece inalterada** | Nenhum |
-| **Editar definição para próximas ocorrências** | Atualiza campos, incrementa `revision` e substitui `recurrence_template_subtasks` na mesma transação | **Nunca modificadas** (`RN-007`) | **Preservada por padrão** (checkbox explícito no diálogo permite aplicar se não houver subtarefa concluída nem sessão em `execution_sessions`) | Se `is_detached_override = 0`, **zero** subtarefas concluídas e **zero** sessões: atualiza campos escalares e substitui `subtasks` por novo clone da nova `revision`. Se editada/iniciada, é preservada intacta |
-| **Excluir uma ocorrência específica** | Nenhum | Nenhum | Marca `status = 'DELETED'`, `deleted_at_ms = now` e remove suas `subtasks` | Idem |
+| **Editar conteúdo da definição** (título, notas, categoria, prioridade, estimativa, `due_time_local`, subtarefas template) | Atualiza a regra **existente**, incrementa `revision` e substitui `recurrence_template_subtasks` na mesma transação; cursores e `occurrence_index` continuam os mesmos | **Nunca modificadas** (`RN-007`) | **Preservada por padrão** (checkbox explícito permite aplicar se não houver subtarefa concluída nem sessão aberta/registrada em `execution_sessions`) | Se `is_detached_override = 0`, **zero** subtarefas concluídas e **zero** sessões: atualiza campos escalares e substitui `subtasks` por clone da nova `revision`. Se editada/iniciada, preservada intacta |
+| **Editar regra de agendamento** (frequência, intervalo, dias selecionados, `day_of_month`, `start_date`, `timezone_id`) | **Encerra a série anterior** (`R_old`: `is_active = 0`, `ended_at_ms = now`, `replaced_by_rule_id = R_new`) e **cria nova definição independente** (`R_new`, novo UUID, `previous_rule_id = R_old`, `revision = 1`, `generated_count = 0`, `scheduled_cursor_date = NULL`, `last_generated_date = NULL`, `catchup_skipped_through_date = NULL`, `occurrence_index` próprio reiniciado em `1` a partir da nova `start_date`) | **Preservadas integralmente sob `R_old`** (`T0` e todo histórico ficam inalterados com `recurrence_rule_id = R_old`) | Mantida sob `R_old` como `ACTIVE` até ação explícita do usuário (não é migrada para `R_new`) | Se `is_detached_override = 0` e sem sessão aberta (`RUNNING`/`PAUSED`), são removidas fisicamente (se houver sessão aberta inesperada, interrompe como `INTERRUPTED` antes do `DELETE` na mesma transação); ocorrências editadas/iniciadas permanecem sob `R_old` |
+| **Excluir uma ocorrência específica** | Nenhum | Nenhum | Se houver sessão `RUNNING`/`PAUSED`, resolve como `INTERRUPTED` na mesma transação; marca `status = 'DELETED'`, `deleted_at_ms = now` e remove suas `subtasks` | Idem |
 | **Marcar todas da lista como não concluídas (`RF-001.17`)** | Nenhum | Ignora tombstones `DELETED`; reabre apenas tarefas/ocorrências da lista atual sem afetar outras ocorrências | Reabre a ocorrência específica e suas subtarefas | — |
-| **Encerrar recorrência** | Define `is_active = 0`, `ended_at_ms = now` | Preservadas | Mantidas como `ACTIVE` até ação explícita do usuário | Removidas fisicamente (`ACTIVE` com `occurrence_date > hoje`) |
-| **Excluir definitivamente definição e futuras** | Remove registro em `recurrence_rules` | `COMPLETED` e `SKIPPED` **preservadas** (`ON DELETE SET NULL`, mantendo `rule_snapshot_title`); tombstones `DELETED` removidos | Mantidas como tarefas avulsas (`ON DELETE SET NULL`) até ação explícita | Removidas fisicamente (`ACTIVE` com `occurrence_date > hoje`) |
+| **Encerrar recorrência** | Define `is_active = 0`, `ended_at_ms = now` | Preservadas | Mantidas como `ACTIVE` até ação explícita do usuário (sessão aberta continua válida) | Removidas fisicamente apenas se sem sessão aberta; caso exista sessão `RUNNING`/`PAUSED`, resolve como `INTERRUPTED` na mesma transação antes do `DELETE` |
+| **Excluir definitivamente definição e futuras** | Remove registro em `recurrence_rules` | `COMPLETED` e `SKIPPED` **preservadas** (`ON DELETE SET NULL`, mantendo `rule_snapshot_title`); tombstones `DELETED` removidos | Mantidas como tarefas avulsas (`ON DELETE SET NULL`, sessão aberta continua válida e apontando para a tarefa) | Removidas fisicamente apenas após interromper qualquer sessão `RUNNING`/`PAUSED` na mesma transação (`INTERRUPTED` + snapshots) |
 
 ### 7.7. Integração com Magic ToDo e Taskmaster
 
@@ -1602,7 +1629,7 @@ Quando o usuário configura recorrência em uma tarefa avulsa existente `T0` (co
 | Tarefa mensal no dia 31 em fevereiro / ano bissexto | Clamp para dia 28 (ou 29 em bissexto); março retorna automaticamente ao dia 31 usando `rule.day_of_month`. |
 | Exclusão de ocorrência seguida de reinício | Tombstone `status = 'DELETED'` permanece na tabela; a `UNIQUE` impede recriação na mesma data. |
 | Edição da regra enquanto usuário executa uma ocorrência no Taskmaster | A ocorrência em execução possui `execution_sessions` aberta e suas próprias linhas em `tasks`/`subtasks`; a edição só incrementa `revision` e não toca ocorrências em execução. |
-| Reativação de regra encerrada | Atualiza `is_active = 1`, define novo `start_date` (padrão: `hoje`) e reseta `scheduled_cursor_date` sem alterar ocorrências históricas existentes. |
+| Reativação de série encerrada ou mudança de agendamento | Encerra/mantém a série antiga intacta (`is_active = 0`, histórico e cursores congelados) e **cria nova `recurrence_rules`** ligada por `previous_rule_id` com `generated_count = 0`, `scheduled_cursor_date = NULL` e `occurrence_index` reiniciado em `1`. |
 | Crash no meio da clonagem de subtarefas | Rollback total da `@Transaction` Room; próxima abertura reexecuta de forma limpa. |
 | Subtarefa tentando apontar para pai de outra tarefa ou regra | Bloqueado fisicamente no SQLite pelas FKs compostas `(parent_subtask_id, task_id)` e `(parent_template_subtask_id, rule_id)`. |
 
@@ -1739,7 +1766,7 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 |---|---|---|
 | Tempo de abertura até tela interativa (*cold start*) | Referência < 1.5s em aparelho intermediário | Android Studio App Startup / `adb shell am start -W` / Macrobenchmark |
 | Fluidez de scroll no Magic ToDo (1.000 tarefas sintéticas) | Frames dentro do orçamento de 16.6ms (60 Hz) | Macrobenchmark `FrameTimingMetric` + Compose Layout Inspector |
-| Tempo de materialização de recorrência (50 regras ativas, janela de 7 dias) | Meta < 150ms em `Dispatchers.Default/IO` | Teste instrumentado / Robolectric com relógio controlado e dataset sintético |
+| Tempo de materialização de recorrência (50 regras ativas, catch-up de 7 dias até hoje) | Meta < 150ms em `Dispatchers.Default/IO` | Teste instrumentado / Robolectric com relógio controlado e dataset sintético |
 | Plano de execução das queries críticas | Sem `SCAN` completo nas tabelas grandes | `EXPLAIN QUERY PLAN` no SQLite sobre dataset sintético de 30k tarefas |
 | Violações na Main thread | 0 leituras/escritas de disco ou rede | `StrictMode` habilitado em builds `debug` |
 | Integridade de backup/restore | 100% de paridade de contagens e IDs após ciclo export → wipe → restore | Teste automatizado de integração com dataset completo |
@@ -1752,10 +1779,10 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 
 | Tipo de teste | Ferramenta prevista | O que valida | Critérios / Testes associados |
 |---|---|---|---|
-| **Unitários de domínio** | JUnit 4 + `kotlinx-coroutines-test` | `RecurrenceScheduleCalculator` (diária, dias específicos, mensal dia 31, bissexto, DST, `occurrence_index` vs `max_occurrences`, corte `MAX_CATCHUP_OCCURRENCES`), `TaskSuggestionScorer`, `UndoRedoStack`, validadores de JSON da IA | `CA-003`, `CA-009`, `CA-010`, `CA-011`, `CA-012`, **Testes A, C, D** |
-| **Banco de dados (Room)** | Robolectric + Room em arquivo/in-memory (`androidx.test`) | Constraints `UNIQUE(recurrence_rule_id, occurrence_date)`, **FKs compostas de árvores de subtarefas** (rejeitar pai de outra tarefa/regra/template), `ON DELETE RESTRICT` em `task_lists`, `ON DELETE SET NULL` em `execution_sessions` e `tasks.recurrence_rule_id`, tombstone `DELETED` (sem subtarefas) e índice parcial de sessão única aberta | `CA-001`, `CA-009`, `CA-010`, `CA-011`, `CA-012`, `CA-014`, **Testes A–E** |
+| **Unitários de domínio** | JUnit 4 + `kotlinx-coroutines-test` | `RecurrenceScheduleCalculator` (diária, dias específicos, mensal dia 31, bissexto, DST, `occurrence_index` vs `max_occurrences`, cursor exclusivo, corte `MAX_CATCHUP_OCCURRENCES`), `TaskSuggestionScorer`, `UndoRedoStack`, validadores de JSON da IA | `CA-003`, `CA-009`, `CA-010`, `CA-011`, `CA-012`, **Testes A, C, D, I** |
+| **Banco de dados (Room)** | Robolectric + Room em arquivo/in-memory (`androidx.test`) | Constraints `UNIQUE(recurrence_rule_id, occurrence_date)`, **FKs compostas de árvores de subtarefas** (rejeitar pai de outra tarefa/regra/template), autorrelacionamento `previous_rule_id`/`replaced_by_rule_id`, `ON DELETE RESTRICT` em `task_lists`, `ON DELETE SET NULL` em `execution_sessions` e `tasks.recurrence_rule_id`, tombstone `DELETED` (sem subtarefas) e índice único de sessão aberta | `CA-001`, `CA-009`, `CA-010`, `CA-011`, `CA-012`, `CA-014`, **Testes A–E, G, I, L** |
 | **Migrações** | `MigrationTestHelper` (`room-testing`) | Migração `v1 → v2 → ...` preservando tarefas, subtarefas, recorrências, sessões e histórico sem perda | `CA-016`, `RNF-005` |
-| **Integração de casos de uso** | JUnit + Room Robolectric + `FakeAiProvider` + `MockWebServer` | Conversão de tarefa original `T0` em recorrente (`occurrence_index = 1`); reagendamento `due_date` preservando `occurrence_date`; edição determinística de regra (preservando passadas, desacopladas e iniciadas); ciclo `RUNNING`/`PAUSED`/`COMPLETED` de `execution_sessions`; fluxos Compiler/Chef/Estimator/Taskmaster ↔ Magic ToDo; falhas HTTP 429/500/timeout/JSON inválido | `CA-002`, `CA-004`, `CA-005`, `CA-007`, `CA-013`, `CA-017`, **Teste F** |
+| **Integração de casos de uso** | JUnit + Room Robolectric + `FakeAiProvider` + `MockWebServer` | Conversão de `T0` (`occurrence_index = 1`, `generated_count = 1`, `last_generated_date` e `scheduled_cursor_date = start_date`); conclusão direta no Magic ToDo sem criar sessão artificial; edição conteúdo (`revision+1`) × agendamento (nova série `R_new`); resolução transacional de sessão `RUNNING`/`PAUSED` antes de exclusão/regra; reagendamento `due_date`; ciclo Taskmaster ↔ Magic ToDo; falhas HTTP 429/500/timeout/JSON inválido | `CA-002`, `CA-004`, `CA-005`, `CA-007`, `CA-013`, `CA-017`, **Testes A, F, H, J, K, L** |
 | **Backup e restauração** | JUnit + Room Robolectric | Exportação JSON → validação SHA-256 → restauração limpa → paridade total; rejeição segura de backup corrompido sem destruir dados atuais | `CA-014`, `CA-015`, `RNF-010` |
 | **Transcrição (`pt-BR`)** | JUnit + `FakeSpeechTranscriber` | Máquina de estados (idle/listening/partial-opcional/final/cancel/error), preservação de `baseTextSnapshot`, fallback sem `onPartialResults`, API `< 31` vs `31+` offline e permissão negada | `CA-008`, `RNF-013`, `RNF-018` |
 | **Interface (UI)** | Compose UI Test (`compose-ui-test-junit4`) em Robolectric | Criação/edição/conclusão de tarefa, filtros, drag-and-drop, comparação lado a lado no Formalizer, telas de todas as 9 ferramentas, `48.dp` touch targets e `contentDescription` | `CA-001`..`CA-008`, `CA-017` |
@@ -1763,13 +1790,19 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 
 ### 10.2. Cobertura explícita dos Testes Especiais de Recorrência
 
-- **Teste A (repetição normal):** converter tarefa `T0` com 4 subtarefas em regra diária (`T0` vira `occurrence_index = 1`) → avançar `Clock` para o dia 2 → executar `MaterializeRecurrencesUseCase` → verificar que ocorrência 2 contém 4 subtarefas com `isCompleted == false` e IDs distintos da ocorrência 1.
+- **Teste A (repetição normal e conversão de `T0`):** converter tarefa `T0` com 4 subtarefas em regra diária com `start_date = hoje` → verificar atomicamente `T0` com `occurrence_index == 1`, `occurrence_date == start_date`, `R1.generated_count == 1`, `R1.last_generated_date == start_date`, `R1.scheduled_cursor_date == start_date` → executar `MaterializeRecurrencesUseCase` no mesmo dia e verificar **zero duplicação** de `T0` → avançar `Clock` para o dia 2 → executar materialização → verificar que ocorrência 2 nasce com `occurrence_index == 2`, 4 subtarefas com `isCompleted == false`, IDs distintos, `R1.generated_count == 2`, `R1.last_generated_date == dia 2` e `R1.scheduled_cursor_date == dia 2`.
 - **Teste B (independência):** concluir ocorrência 1 e suas subtarefas → verificar que ocorrência 2 e suas subtarefas continuam `ACTIVE` / `isCompleted == false`.
-- **Teste C (modificação):** adicionar 5ª subtarefa à regra (`revision = 2`) → avançar `Clock` para o dia 3 → verificar que ocorrência 1 permanece com 4 subtarefas concluídas e ocorrência 3 nasce com 5 subtarefas não concluídas.
+- **Teste C (modificação de conteúdo):** adicionar 5ª subtarefa à definição (`revision = 2`, mesmo agendamento) → avançar `Clock` para o dia 3 → verificar que ocorrência 1 permanece com 4 subtarefas concluídas e ocorrência 3 nasce com 5 subtarefas não concluídas sob a **mesma** `R1`.
 - **Teste D (atraso):** deixar ocorrência 1 `ACTIVE` ao avançar `Clock` para o dia 2 → verificar que ambas existem, ocorrência 1 está marcada como atrasada (`isOverdue == true`) e não foi excluída nem concluída.
 - **Teste E (persistência):** fechar instância do Room, reabrir banco em arquivo real, executar materialização múltiplas vezes no mesmo dia → verificar contagem exata sem duplicatas e histórico preservado.
-- **Teste F (integração Taskmaster):** iniciar ocorrência pelo Taskmaster (cria `execution_sessions` `RUNNING`), pausar (`PAUSED`), retomar (`RUNNING`), marcar subtarefas, concluir tarefa → verificar que a mesma linha em `tasks` atualiza para `COMPLETED` no Magic ToDo e `execution_sessions` transiciona para `COMPLETED` com `ended_at_ms != null`.
-- **Testes complementares críticos de integridade:** (G) tentar inserir subtarefa com `parent_subtask_id` de outra tarefa → SQLite rejeita via FK composta; (H) reagendar `due_date` de ocorrência do dia 10 para dia 12 e reexecutar materialização → dia 10 **não** é recriado; (I) app offline por 90 dias com `max_occurrences = 50` → materializa 30 mais recentes, registra `catchup_skipped_through_date` e encerra exatamente em `occurrence_index = 50`.
+- **Teste F (integração Taskmaster):** iniciar ocorrência pelo Taskmaster (cria `execution_sessions` `RUNNING`), pausar (`PAUSED`), retomar (`RUNNING`), marcar subtarefas, concluir tarefa → verificar que a mesma linha em `tasks` atualiza para `COMPLETED` no Magic ToDo e `execution_sessions` transiciona para `COMPLETED` com `ended_at_ms != null`, `last_resumed_at_ms == null` e `paused_at_ms == null`.
+- **Testes complementares críticos de integridade:**
+  - **(G) FK composta:** tentar inserir subtarefa com `parent_subtask_id` de outra tarefa/regra/template → SQLite rejeita via FK composta.
+  - **(H) Reagendamento individual:** reagendar `due_date` de ocorrência do dia 10 para dia 12 e reexecutar materialização → `occurrence_date` permanece dia 10 e dia 10 **não** é recriado.
+  - **(I) Catch-up e `max_occurrences`:** app offline por 90 dias com `max_occurrences = 50` → materializa 30 mais recentes, registra `catchup_skipped_through_date` e encerra exatamente em `occurrence_index = 50`.
+  - **(J) Conclusão direta pelo Magic ToDo:** concluir tarefa/ocorrência avulsa diretamente pelo Magic ToDo (sem sessão aberta no Taskmaster) → `tasks.status` vira `COMPLETED` e **nenhuma** linha é inserida em `execution_sessions`.
+  - **(K) Alteração de regra de agendamento:** alterar frequência/intervalo/dias/`start_date` de `R1` (já com histórico `T0`) → `R1` é encerrada (`is_active = 0`, `replaced_by_rule_id = R2`, `T0` e histórico preservados sob `R1`); `R2` nasce com novo UUID, `previous_rule_id = R1`, `revision = 1`, `generated_count = 0`, `scheduled_cursor_date = NULL`, `last_generated_date = NULL` e `occurrence_index` independente reiniciado em `1`.
+  - **(L) Integridade de sessão aberta:** tentar excluir tarefa avulsa, excluir ocorrência (tombstone `DELETED`), ou remover ocorrência/regra enquanto existe sessão `RUNNING` ou `PAUSED` → operação resolve a sessão na mesma transação como `INTERRUPTED` (snapshots preservados, `ended_at_ms != null`, `last_resumed_at_ms == null`, `paused_at_ms == null`), permite abrir nova sessão no Taskmaster (índice único liberado) e nunca deixa sessão aberta órfã.
 
 ---
 
@@ -1780,7 +1813,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 ### Etapa 1 — Fundação, arquitetura base e persistência Room
 - **Objetivo:** estabelecer o esqueleto limpo do projeto, navegação principal, banco Room v1 e infraestrutura de testes.
 - **Escopo:** ajustar `applicationId`, `app_name` e `metadata.json`; criar `core/`, `domain/`, `application/`, `data/local/`, `AppDatabase` com todas as entidades da Seção 6 (incluindo FKs compostas, `execution_sessions` e índices); `AppContainer`; `DataStore`; `AdaptiveScaffold` com rotas string estruturadas (ADR-009); configurar *core library desugaring* (`java.time`), `exportSchema = true`, `navigation-compose`, `datastore-preferences` e `room-testing`.
-- **Dependências:** aprovação deste documento e decisão sobre as pendências humanas da Seção 13.4 (ao menos o nome do app).
+- **Dependências:** aprovação expressa deste `README.md` v1.1 e definição apenas das decisões mínimas de identidade necessárias para estruturar o projeto (`app_name` e confirmação de `applicationId`, Pendência 4a da Seção 13.4). **Não depende** da escolha do provedor de IA, STT ou exportações extras.
 - **Requisitos envolvidos:** `RNF-001`..`RNF-008`, `RNF-011`, `RNF-015`, `RNF-016`, `RN-001`, `RN-012`.
 - **Entregáveis:** app compilando com navegação das 9 ferramentas, schema Room `1.json` exportado, `AppContainer` e testes de schema/constraints (inclusive FKs compostas).
 - **Critérios de conclusão:** banco abre com `foreign_keys = ON`, `UNIQUE`, FKs compostas e índices criados; cold start sem bloqueio; navegação adaptativa funcional.
@@ -1798,7 +1831,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 ### Etapa 3 — Camada de IA desacoplada + recursos IA do Magic ToDo + Estimator
 - **Objetivo:** conectar a camada `AiGateway` / `AiProvider` plugável e habilitar recursos inteligentes de tarefas.
 - **Escopo:** implementar `AiGatewayImpl`, `PromptTemplates`, validadores JSON, provedor aprovado na revisão (Firebase AI Logic e/ou BYOK), tratamento de erro/offline, tela de configuração de IA; decomposição com *Spiciness*, categoria automática por emoji, estimativa individual e em conjunto, priorização IA no Magic ToDo; tela **Estimator** integrada bidirecionalmente com Magic ToDo; gravação em `tool_history`.
-- **Dependências:** Etapa 2 e definição da estratégia de provedor/credenciais (Seção 8.2 / Pendências).
+- **Dependências:** Etapa 2 e definição definitiva do provedor de IA/credenciais (`ADR-005`, Pendência 1 da Seção 13.4).
 - **Requisitos envolvidos:** `RF-001.5`, `RF-001.6`, `RF-001.8`, `RF-001.11`..`RF-001.13`, `RF-007`, `RNF-009`, `RNF-014`, `RNF-017`, `RN-009`, `RN-010`, `RN-011`, `CA-002`, `CA-004`, `CA-017`.
 - **Entregáveis:** Magic ToDo completo com IA + Estimator funcional + modo degradado seguro.
 - **Critérios de conclusão:** falhas de rede/JSON inválido nunca perdem dados; estimativa do Estimator só grava no Magic ToDo mediante ação do usuário.
@@ -1817,15 +1850,15 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 - **Objetivo:** implementar integralmente a extensão de recorrência no Magic ToDo e sua execução no Taskmaster.
 - **Escopo:** `RecurrenceScheduleCalculator` puro, `MaterializeRecurrencesUseCase` idempotente, clonagem topológica de subtarefas, UI de configuração/edição/encerramento/exclusão (escopos: *só esta ocorrência* vs *definição futura*), tratamento visual de atrasadas e ação *Ignorar*, aba/filtro de histórico concluído paginado, consideração de ocorrências atrasadas/disponíveis no Taskmaster.
 - **Dependências:** Etapa 4.
-- **Requisitos envolvidos:** `RF-010.1`..`RF-010.7`, `RN-003`..`RN-007`, `CA-009`..`CA-013`, **Testes A–I** (sendo A–E, G, H e I de recorrência/integridade e F de integração com Taskmaster).
+- **Requisitos envolvidos:** `RF-010.1`..`RF-010.7`, `RN-003`..`RN-007`, `CA-009`..`CA-013`, **Testes A–L** (sendo A–E, G, H, I e K de recorrência/integridade, J de conclusão direta sem sessão e F/L de Taskmaster/sessão aberta).
 - **Entregáveis:** sistema completo de tarefas recorrentes integrado ao Magic ToDo e ao Taskmaster.
-- **Critérios de conclusão:** todos os **Testes Especiais A–I** passando sem exceção.
-- **Testes necessários:** unitários cobrindo todas as frequências e cenários extremos (dia 31, bissexto, DST, 6 meses offline), Room constraints/FK composta/tombstone e testes de integração A–I.
+- **Critérios de conclusão:** todos os **Testes Especiais A–L** passando sem exceção.
+- **Testes necessários:** unitários cobrindo todas as frequências e cenários extremos (dia 31, bissexto, DST, 6 meses offline), Room constraints/FK composta/tombstone e testes de integração A–L.
 
 ### Etapa 6 — Ferramentas restantes, voz no Compiler, backup completo e validação final
 - **Objetivo:** concluir as 9 ferramentas, entregar a transcrição de voz interna em `pt-BR` e fechar longevidade/backup/validação.
 - **Escopo:** **Formalizer** (tons, *Spiciness*, favoritos, tons personalizados, comparação lado a lado), **Judge** (aviso de probabilidade, sugestão de resposta, multi-turno), **Professor** (profundidade, exemplos, regerar), **Consultant** (contexto, opções, prós/contras, recomendação), **Chef** (ingredientes, equipamentos, habilidade, envio ao Magic ToDo), **Compiler** (brain dump, revisão obrigatória, envio ao Magic ToDo, `AndroidSpeechTranscriber` `pt-BR` com fluxo de permissão `RECORD_AUDIO`, cancelamento e preservação de texto); tela de histórico geral paginado; **backup/restauração SAF completo com SHA-256**; regras `backup_rules.xml` / `data_extraction_rules.xml`; testes de migração e dataset sintético de desempenho.
-- **Dependências:** Etapa 5 e decisão final sobre STT (`SpeechRecognizer` nativo vs STT remoto).
+- **Dependências:** Etapa 5 e definição definitiva da estratégia de transcrição `pt-BR` (`ADR-006`, Pendência 2 da Seção 13.4).
 - **Requisitos envolvidos:** `RF-002`, `RF-003`, `RF-005`, `RF-006`, `RF-008` (+ voz), `RF-009`, `RNF-010`, `RNF-012`, `RNF-013`, `RNF-018`, `RN-008`, `CA-006`, `CA-007`, `CA-008`, `CA-015`, `CA-016`.
 - **Entregáveis:** aplicativo completo com todas as 9 ferramentas e as 2 extensões, backup restaurável e suíte de testes verde.
 - **Critérios de conclusão:** 100% dos critérios `CA-001`..`CA-017` validados, checklist de segurança/permissões verificado e `EXPLAIN QUERY PLAN` / `StrictMode` sem alertas críticos.
@@ -1840,8 +1873,8 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | ID | Descrição | Módulo / Pacote | Componente ou tela | Entidade(s) de dados | Teste correspondente | Estado |
 |---|---|---|---|---|---|---|
 | RF-001.1 | Criar tarefas manualmente | `feature/magictodo` | `MagicToDoScreen`, `TaskEditor` | `tasks`, `task_lists` | Unit/UI + Room CRUD | Não iniciado |
-| RF-001.2 | Editar e excluir tarefas | `feature/magictodo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` | Unit/UI + Room CRUD | Não iniciado |
-| RF-001.3 | Concluir / reabrir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskItemRow` | `tasks`, `execution_sessions` | Unit/UI + Room | Não iniciado |
+| RF-001.2 | Editar e excluir tarefas | `feature/magictodo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` finalizada se aberta) | Unit/UI + Room CRUD + **Teste L** | Não iniciado |
+| RF-001.3 | Concluir / reabrir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` só se já aberta) | Unit/UI + Room + **Testes J e L** | Não iniciado |
 | RF-001.4 | Adicionar, editar e remover subtarefas | `feature/magictodo`, `data/local` | `SubtaskListSection` | `subtasks` (FK composta) | Room hierarquia + Teste G | Não iniciado |
 | RF-001.5 | Decompor tarefas com IA | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks`, `tool_history` | `MockWebServer` + Integração | Não iniciado |
 | RF-001.6 | Ajustar *Spiciness* da decomposição | `feature/magictodo` | `SpicinessSlider` | `tool_history`, `DataStore` | Unit prompt + UI | Não iniciado |
@@ -1878,13 +1911,13 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RF-008 | Compiler (brain dump, revisão, envio ao ToDo) | `feature/compiler`, `application/usecase/tools` | `CompilerScreen`, `ReviewDraftsSheet` | `tasks`, `subtasks`, `tool_history` | Integração + bloqueio RN-008 | Não iniciado |
 | RF-008 (Voz) | Transcrição interna pt-BR, cancelar, preservar texto | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber`, `MicButton` | Estado efêmero do `CompilerVM` | `FakeSpeechTranscriber` + permissão + API `<31`/`31+` | Não iniciado |
 | RF-009 | Chef (ingredientes, equip., habilidade, envio) | `feature/chef`, `application/usecase/tools` | `ChefScreen` | `tasks`, `subtasks`, `tool_history` | `FakeAi` + envio ao ToDo | Não iniciado |
-| RF-010.1 | Configuração de recorrência e conversão de `T0` | `feature/magictodo`, `application/usecase/recurrence` | `RecurrenceConfigSheet`, `ConvertToRecurringUseCase` | `recurrence_rules`, `tasks` | Unit `RecurrenceScheduleCalculator` + Teste A | Não iniciado |
+| RF-010.1 | Configuração de recorrência e conversão de `T0` | `feature/magictodo`, `application/usecase/recurrence` | `RecurrenceConfigSheet`, `ConvertToRecurringUseCase` | `recurrence_rules`, `tasks` | Unit `RecurrenceScheduleCalculator` + **Teste A** | Não iniciado |
 | RF-010.2 | Reprodução completa de campos e subtarefas | `application/usecase/recurrence`, `data/repository` | `MaterializeRecurrencesUseCase` | `recurrence_template_subtasks` (FK composta) → `subtasks` | **Testes A e G** + Room | Não iniciado |
 | RF-010.3 | Subtarefas iniciais não concluídas e independentes | `application/usecase/recurrence` | `MaterializeRecurrencesUseCase` | `subtasks` (FK composta) | **Testes A, B, C** | Não iniciado |
-| RF-010.4 | Edição/exclusão por escopo + preservar histórico | `feature/magictodo`, `application/usecase/recurrence` | `EditRecurrenceScopeDialog` | `recurrence_rules`, `tasks` (`occurrence_date` × `due_date`) | Room tombstone + `ON DELETE SET NULL` + Teste H | Não iniciado |
+| RF-010.4 | Edição conteúdo × agendamento, exclusão e histórico | `feature/magictodo`, `application/usecase/recurrence` | `EditRecurrenceScopeDialog` | `recurrence_rules` (`previous_rule_id`/`replaced_by_rule_id`), `tasks`, `execution_sessions` | Room tombstone + `SET NULL` + **Testes C, H, K, L** | Não iniciado |
 | RF-010.5 | Atrasos, ignoradas, excluídas e catch-up limitado | `feature/magictodo`, `domain/model` | `TaskItem.isOverdue`, `TaskItemRow` | `tasks.due_date`, `skipped_at_ms`, `deleted_at_ms`, `catchup_skipped_through_date` | **Testes D e I** | Não iniciado |
-| RF-010.6 | Integração recorrente Magic ToDo ↔ Taskmaster | `feature/magictodo`, `feature/taskmaster` | `TaskmasterScreen`, `MagicToDoScreen` | `tasks`, `recurrence_rules`, `execution_sessions` | **Teste F** | Não iniciado |
-| RF-010.7 | Idempotência, `occurrence_index` e geração sob demanda | `application/usecase/recurrence`, `data/local` | `MaterializeRecurrencesUseCase` | `UNIQUE(recurrence_rule_id, occurrence_date)`, `scheduled_cursor_date` | **Testes E e I** + stress loop | Não iniciado |
+| RF-010.6 | Integração recorrente Magic ToDo ↔ Taskmaster | `feature/magictodo`, `feature/taskmaster` | `TaskmasterScreen`, `MagicToDoScreen` | `tasks`, `recurrence_rules`, `execution_sessions` | **Testes F, J e L** | Não iniciado |
+| RF-010.7 | Idempotência, `occurrence_index` e geração sob demanda | `application/usecase/recurrence`, `data/local` | `MaterializeRecurrencesUseCase` | `UNIQUE(recurrence_rule_id, occurrence_date)`, `scheduled_cursor_date` | **Testes A, E, I e K** + stress loop | Não iniciado |
 | RNF-001 | Exclusivamente Android | `:app` | Projeto Gradle | — | Build APK | Não iniciado |
 | RNF-002 | Kotlin + Jetpack Compose | `:app` | UI Compose | — | Build/Review | Não iniciado |
 | RNF-003 | Room + SQLite | `data/local` | `AppDatabase` | Todas as tabelas | Room tests | Não iniciado |
@@ -1919,20 +1952,20 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | CA-002 | Decompor tarefas e editar subtarefas | `feature/magictodo` | `DecomposeTaskUseCase` | `subtasks` | Integração + UI | Não iniciado |
 | CA-003 | Reordenar tarefas e filtros | `feature/magictodo` | `TaskLazyList`, `CategoryFilterBar` | `tasks` | Room + UI | Não iniciado |
 | CA-004 | Estimar individualmente e em conjunto | `feature/magictodo`, `feature/estimator` | `EstimateTask/BatchUseCase` | `tasks` | Integração | Não iniciado |
-| CA-005 | Executar no Taskmaster e atualizar ToDo | `feature/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` | Integração + **Teste F** | Não iniciado |
+| CA-005 | Executar no Taskmaster e atualizar ToDo | `feature/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` | Integração + **Testes F, J e L** | Não iniciado |
 | CA-006 | Utilizar as 9 ferramentas | `feature/*` | 9 telas | Todas | Suíte UI/Integração | Não iniciado |
 | CA-007 | Enviar do Compiler ao Magic ToDo | `feature/compiler` | `ReviewDraftsSheet` | `tasks`, `subtasks` | Integração | Não iniciado |
 | CA-008 | Transcrever fala no Compiler | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber` | Efêmero | `FakeSpeechTranscriber` + device | Não iniciado |
 | CA-009 | Criar recorrentes com subtarefas | `feature/magictodo` | `RecurrenceConfigSheet` | `recurrence_rules`, `recurrence_template_subtasks` | **Teste A** | Não iniciado |
-| CA-010 | Ocorrências sem duplicação | `application/usecase/recurrence` | `UNIQUE` + `INSERT OR IGNORE` | `tasks` | **Testes E e H** | Não iniciado |
+| CA-010 | Ocorrências sem duplicação | `application/usecase/recurrence` | `UNIQUE` + `INSERT OR IGNORE` + cursor exclusivo | `tasks` | **Testes A, E e H** | Não iniciado |
 | CA-011 | Independência das ocorrências | `application/usecase/recurrence` | Snapshot de subtarefas | `tasks`, `subtasks` | **Teste B** | Não iniciado |
-| CA-012 | Atualizar futuras sem alterar histórico | `data/repository` | `revision` + regra determinística | `recurrence_rules`, `tasks`, `subtasks` | **Teste C** | Não iniciado |
-| CA-013 | Executar recorrentes no Taskmaster | `feature/taskmaster` | `TaskmasterScreen` | `tasks`, `execution_sessions` | **Teste F** | Não iniciado |
+| CA-012 | Atualizar futuras sem alterar histórico | `data/repository` | `revision` (conteúdo) × nova série (agendamento) | `recurrence_rules`, `tasks`, `subtasks` | **Testes C e K** | Não iniciado |
+| CA-013 | Executar recorrentes no Taskmaster | `feature/taskmaster` | `TaskmasterScreen` | `tasks`, `execution_sessions` | **Testes F e L** | Não iniciado |
 | CA-014 | Preservar dados após reinício | `data/local` | `AppDatabase` em arquivo | Todas | **Teste E** | Não iniciado |
 | CA-015 | Restaurar backup corretamente | `data/export` | `RestoreBackupUseCase` | Todas | Ciclo export → wipe → restore | Não iniciado |
 | CA-016 | Migrações sem perda | `data/local/db` | `Migrations` | Todas | `MigrationTestHelper` | Não iniciado |
 | CA-017 | Funções básicas sem IA | `feature/magictodo`, `feature/taskmaster` | `DisabledOfflineProvider` | `tasks`, `subtasks` | Teste modo offline | Não iniciado |
-| Testes A–I | Recorrência (A–F) + integridade FK composta (G), reagendamento (H) e catch-up/`max_occurrences` (I) | `application/usecase/recurrence`, `data/local`, `feature/taskmaster` | `MaterializeRecurrencesUseCase`, `CompleteTaskUseCase` | `recurrence_rules`, `tasks`, `subtasks`, `execution_sessions` | `RecurrenceSpecTest` | Não iniciado |
+| Testes A–L | Recorrência (A–F), FK composta (G), reagendamento (H), catch-up/`max_occurrences` (I), conclusão direta sem sessão (J), troca de agendamento (K) e sessão aberta em exclusão/regras (L) | `application/usecase/recurrence`, `data/local`, `feature/taskmaster` | `MaterializeRecurrencesUseCase`, `CompleteTaskUseCase` | `recurrence_rules`, `tasks`, `subtasks`, `execution_sessions` | `RecurrenceSpecTest` | Não iniciado |
 
 ---
 
@@ -1951,8 +1984,8 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | **ADR-007** | Exportação/Backup v1 via SAF: **JSON próprio versionado + SHA-256**, **Markdown**, **iCal (`VTODO`/`VEVENT`)**, **CSV Todoist**, Copiar e Imprimir | Escrita direta em `/sdcard`; replicar `.goblin` proprietário sem doc | Respeita políticas Android e cobre casos úteis sem manter integrações sem demanda | Serializadores Notion/Asana/TickTick/Amazing Marvin ficam fora da v1 |
 | **ADR-008** | Undo/Redo via `UndoRedoStack` (Command Pattern em memória, limite 30) | Event Sourcing persistido | Resolve `RF-001.19` com simplicidade e sem tabela de eventos crescente | Pilha reseta ao encerrar processo |
 | **ADR-009** | **Consolidada:** manter `Moshi` (já ativo com KSP) para JSON e usar **rotas string estruturadas** no `navigation-compose` | Adicionar plugin `kotlinx-serialization` | Evita duas bibliotecas de serialização e mudanças extras no Gradle | Sem plugin extra de compilação |
-| **ADR-010** | **Consolidada:** `execution_sessions` unificando sessão aberta (`RUNNING`/`PAUSED`) e histórico finalizado (`ON DELETE SET NULL` + snapshots), mais `ON DELETE RESTRICT` em `task_lists` | Manter `execution_history` separada com `ON DELETE CASCADE` | Garante retomada real pós-*process death* e impede perda acidental de histórico | Um único modelo de execução coerente entre timer e histórico |
-| **ADR-011** | **Consolidada:** `lookaheadDays = 0` (materializa até hoje), `MAX_CATCHUP_OCCURRENCES = 30`, `max_occurrences` comparado a `occurrence_index` lógico e FKs compostas nas árvores de subtarefas | Materializar futuro distante; usar `generated_count` para encerrar | Evita poluir listas, impede lacunas de contagem e garante integridade referencial no SQLite | Regras mensais/anuais gerenciadas em *"Séries recorrentes"* |
+| **ADR-010** | **Consolidada:** `execution_sessions` criada **somente** pelo Taskmaster (conclusão direta no Magic ToDo não gera sessão artificial); resolução transacional obrigatória de `RUNNING`/`PAUSED` antes de exclusão/tombstone/regra; `ON DELETE SET NULL` + snapshots e `ON DELETE RESTRICT` em `task_lists` | Criar sessões de duração zero no Magic ToDo; manter `execution_history` separada com `ON DELETE CASCADE` | Garante retomada real pós-*process death*, histórico fiel apenas ao que foi executado no Taskmaster e zero sessões órfãs | Um único modelo de execução coerente entre timer e histórico |
+| **ADR-011** | **Consolidada:** `lookaheadDays = 0`, `MAX_CATCHUP_OCCURRENCES = 30`, `max_occurrences` comparado a `occurrence_index` lógico por série, **alteração de conteúdo** atualiza a regra (`revision+1`), **alteração de agendamento** encerra a série antiga e cria nova (`previous_rule_id`/`replaced_by_rule_id`) com cursores/contadores próprios, e FKs compostas nas árvores de subtarefas | Reescrever `start_date`/`frequency` na mesma regra misturando históricos; usar `generated_count` para encerrar | Evita poluir listas, impede lacunas/mistura de séries e garante integridade referencial no SQLite | Linhagem clara entre séries substituídas e gestão em *"Séries recorrentes"* |
 
 ### 13.2. Classificação epistemológica (Fatos × Decisões × Hipóteses)
 
@@ -1975,7 +2008,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | **R2:** Fragilidade de `firebase-appcheck-recaptcha` (*Preview* no Android) ou limitações de Play Integrity em *sideload* | Média | Médio | Substituir por Play Integrity caso Firebase seja escolhido; validar comportamento em instalação local antes de ativar enforcement. |
 | **R3:** Respostas inconsistentes ou malformadas de LLMs em `pt-BR` | Alta | Médio | Prompts restritivos + schema JSON + validadores + revisão obrigatória + botão de regerar. |
 | **R4:** Ausência de offline/parciais/pontuação no `SpeechRecognizer` `pt-BR` do aparelho | Média | Médio | UI independente de parciais; checagem API 31+ para on-device; porta `SpeechTranscriber` pronta para STT remoto opcional. |
-| **R5:** Duplicação ou perda de ocorrências recorrentes / corrupção de árvore | Baixa | Alto | `UNIQUE(recurrence_rule_id, occurrence_date)` + `INSERT OR IGNORE` + tombstone `DELETED` + FKs compostas + Testes A–I. |
+| **R5:** Duplicação ou perda de ocorrências recorrentes / corrupção de árvore | Baixa | Alto | `UNIQUE(recurrence_rule_id, occurrence_date)` + `INSERT OR IGNORE` + cursor exclusivo (`scheduled_cursor_date`) + tombstone `DELETED` + FKs compostas + Testes A–L. |
 | **R6:** Explosão de ocorrências atrasadas após meses sem uso | Baixa | Médio | `MAX_CATCHUP_OCCURRENCES = 30` + `catchup_skipped_through_date` + ação manual de recuperação. |
 | **R7:** Migração futura quebrando histórico antigo | Média | Alto | `exportSchema = true`, `MigrationTestHelper`, sem `fallbackToDestructiveMigration()` em release e backup JSON SHA-256. |
 | **R8:** Crescimento de `tool_history` / `execution_sessions` | Baixa | Baixo | Consultas paginadas sob demanda e limpeza manual opcional. |
@@ -1985,11 +2018,13 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 
 As decisões técnicas resolvidas por engenharia (arquitetura em módulo único, `Moshi` + rotas string, `execution_sessions`, FKs compostas, `lookaheadDays = 0`, `MAX_CATCHUP_OCCURRENCES = 30`, `ON DELETE SET NULL`/`RESTRICT`, formatos v1 e política de App Check) foram **consolidadas nos ADRs acima**. Restam somente decisões que dependem de preferência ou autorização do proprietário:
 
-1. **Provedor de IA inicial e gestão de conta/custo (`ADR-005`):** escolher se a primeira implementação usará **(a) Firebase AI Logic** (vinculando projeto Firebase próprio), **(b) BYOK / modelo local (ex.: Ollama na LAN ou chave pessoal inserida em runtime)** ou **(c) ambos** na Etapa 3.
-2. **Privacidade e custo da transcrição `pt-BR` no Compiler (`ADR-006`):** confirmar se aceita iniciar com `SpeechRecognizer` nativo (zero custo, sujeito às limitações do aparelho) ou se deseja incluir já na v1 uma opção de envio de áudio a um STT remoto.
-3. **Exportações extras de terceiros (`ADR-007`):** confirmar se precisa adicionar algum formato além de JSON, Markdown, iCal (`VTODO`/`VEVENT`), CSV Todoist, Copiar e Imprimir (ex.: Notion, Asana, TickTick ou Amazing Marvin).
-4. **Identidade do aplicativo e confirmação sobre prazos:** definir o nome curto na tela inicial (`app_name`) e, caso utilize o Goblin Tools Android oficial, sinalizar se algum comportamento de prazo/prioridade deve divergir do `ADR-003`.
-5. **Autorização para iniciar a implementação:** aprovação expressa deste `README.md` v1.1 para iniciar a Etapa 1.
+1. **[Exigida antes da Etapa 3] Provedor de IA inicial e gestão de conta/custo (`ADR-005`):** escolher se a primeira implementação usará **(a) Firebase AI Logic** (vinculando projeto Firebase próprio), **(b) BYOK / modelo local (ex.: Ollama na LAN ou chave pessoal inserida em runtime)** ou **(c) ambos**. *Não bloqueia as Etapas 1 e 2.*
+2. **[Exigida antes da Etapa 6] Privacidade e custo da transcrição `pt-BR` no Compiler (`ADR-006`):** confirmar se aceita iniciar com `SpeechRecognizer` nativo (zero custo, sujeito às limitações do aparelho) ou se deseja incluir opção de envio de áudio a um STT remoto. *Não bloqueia as Etapas 1 a 5.*
+3. **[Desejável até a Etapa 2] Exportações extras de terceiros (`ADR-007`):** confirmar se precisa adicionar algum formato além de JSON, Markdown, iCal (`VTODO`/`VEVENT`), CSV Todoist, Copiar e Imprimir (ex.: Notion, Asana, TickTick ou Amazing Marvin). *Não bloqueia a Etapa 1.*
+4. **Identidade do aplicativo e preferência de prazos (`ADR-003`):**
+   - **4a. [Exigida antes da Etapa 1]** definir o nome curto na tela inicial (`app_name`) e confirmar o `applicationId` único para estruturar o projeto (ex.: manter ou ajustar o nome de exibição *"Goblin's Brain"*).
+   - **4b. [Não bloqueia a Etapa 1]** caso utilize o Goblin Tools Android oficial, sinalizar antes da Etapa 2 se algum comportamento de prazo/prioridade deve divergir do `ADR-003`.
+5. **[Exigida antes da Etapa 1] Autorização para iniciar a implementação:** aprovação expressa deste `README.md` v1.1 revisado.
 
 ---
 
@@ -2013,4 +2048,4 @@ As decisões técnicas resolvidas por engenharia (arquitetura em módulo único,
 
 ---
 
-**Próximo passo:** revisão humana deste `README.md` v1.1 e resposta às 5 pendências da Seção 13.4 para autorizar formalmente o início da **Etapa 1** do plano de implementação.
+**Próximo passo:** revisão final deste `README.md` v1.1 com resposta apenas à **Pendência 4a** (nome do app) e à **Pendência 5** (aprovação) para iniciar a **Etapa 1**; as escolhas de IA (`Pendência 1`) e transcrição (`Pendência 2`) serão solicitadas apenas antes das Etapas 3 e 6, respectivamente.

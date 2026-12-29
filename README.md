@@ -1,9 +1,10 @@
 # Goblin Android (Uso Pessoal) — Especificação Funcional e Técnica
 
-> **Estado do projeto:** Pré-implementação (documentação técnica e planejamento concluídos; implementação ainda **não autorizada**).  
-> **Versão da especificação:** 1.1 — Ajustes finais de consistência pré-implementação (incorpora integralmente a Especificação Funcional v0.1).  
+> **Estado do projeto:** Pré-implementação (documentação técnica, arquitetura oficial e planejamento concluídos; implementação ainda **não autorizada**).  
+> **Versão da especificação:** 1.2 — Consolidação da Arquitetura Oficial (`Clean Architecture pragmática + MVVM + UDF` com proteção automatizada; incorpora integralmente a Especificação Funcional v0.1).  
 > **Última revisão documental:** 2026-12-29.  
 > **Plataforma:** Android nativo (Kotlin, Jetpack Compose, Room, SQLite).  
+> **Diretriz arquitetural obrigatória:** Clean Architecture pragmática + MVVM + UDF (ver Seção 4 e `ADR-001`/`ADR-012`).  
 > **Escopo desta execução:** Exclusivamente documental neste `README.md`. Nenhum código-fonte, layout, banco de dados, migração, dependência ou configuração foi alterado.
 
 ---
@@ -125,7 +126,7 @@ Reproduzir funcionalmente as **nove ferramentas do Goblin Tools** em um único a
 | Referência | Responsabilidade no projeto | O que adotamos | O que **não** adotamos |
 |---|---|---|---|
 | **Goblin Tools** | Produto, funcionalidades, UX e organização das 9 ferramentas | Todas as 9 ferramentas, slider *Spiciness*, tons do Formalizer, comparação lado a lado, emojis automáticos, abas, bulk actions, exportações (`Markdown`, `iCal`, arquivo/JSON, `Todoist CSV`) | Conta Pro/nuvem paga, web/iOS, sincronização entre dispositivos |
-| **AppFlowy** | Engenharia, arquitetura, separação de responsabilidades, persistência local-first e manutenção de longo prazo | Filosofia *local-first* (SQLite como fonte de verdade isolada da rede), modularização vertical por domínio/ferramenta, estado reativo granular, contratos plugáveis de storage/provedores, migrações explícitas e versionadas | Stack Rust/FFI, Flutter, RocksDB, CRDT (`yrs`), infraestrutura de sync/backend colaborativo |
+| **AppFlowy** | Engenharia, arquitetura, separação de responsabilidades, persistência local-first e manutenção de longo prazo | Filosofia *local-first* (SQLite como fonte de verdade isolada da rede), **Clean Architecture pragmática + MVVM + UDF** com fronteiras verificáveis automaticamente, modularização vertical por feature, estado reativo granular, contratos plugáveis de storage/provedores, migrações explícitas e versionadas | Stack Rust/FFI, Flutter, RocksDB, CRDT (`yrs`), infraestrutura de sync/backend colaborativo |
 | **Atoms** | Exclusivamente o conceito de tarefas recorrentes com repetição de subtarefas | Reprodução da árvore de subtarefas a cada nova ocorrência com independência histórica | Rastreador de hábitos independente, streaks/pontuação de hábitos |
 | **Wispr Flow** | Exclusivamente a experiência de transcrição de voz no Compiler | Botão de microfone contextual, captura fluida em `pt-BR`, cancelamento seguro sem perder texto e revisão antes do envio | Ditado global, teclado próprio, overlay sobre outros aplicativos |
 
@@ -438,51 +439,83 @@ Para não apresentar suposições ou adaptações técnicas como recursos confir
 
 ## 4. Arquitetura
 
-A arquitetura segue **Clean MVVM pragmático + Local-First**, inspirada diretamente nos princípios sustentáveis do **AppFlowy** (separação estrita entre núcleo de domínio e UI, persistência local como fonte única de verdade, modularização vertical por ferramenta e contratos plugáveis para infraestrutura), porém **sem** o peso de Rust/FFI, Flutter, RocksDB ou CRDTs.
+> **Contrato obrigatório do projeto:** a arquitetura não é um adendo nem apenas referência ilustrativa — é uma **diretriz fundamental obrigatória** que governa a estrutura de pacotes, a implementação de todas as funcionalidades, os testes automatizados e o critério de conclusão de cada etapa.
 
-### 4.1. Organização das camadas
+### 4.1. Decisão arquitetural oficial
 
-| Camada | Pacotes reais em `:app` | Responsabilidades | Depende de | Não pode depender de |
+A arquitetura oficial e única do aplicativo é:
+
+**Clean Architecture pragmática + MVVM + UDF (Unidirectional Data Flow)**, com persistência *local-first* (Room/SQLite como fonte única de verdade).
+
+Papel exato de cada conceito:
+- **Clean Architecture (pragmática):** define a separação de responsabilidades entre camadas, o isolamento das regras de negócio no núcleo de domínio e a **direção obrigatória das dependências** (de fora para dentro).
+- **MVVM (Model-View-ViewModel):** organiza a camada de apresentação separando telas declarativas (Jetpack Compose) de `ViewModel`s responsáveis por gerenciar estado de tela e encaminhar ações do usuário à camada `Application`.
+- **UDF (Unidirectional Data Flow):** garante fluxo unidirecional explícito: a interface emite **eventos/intenções** para o `ViewModel` → o `ViewModel` aciona casos de uso em `Application` → o resultado persiste/atualiza o estado → um `UiState` imutável retorna para a UI via `StateFlow`.
+
+**Restrição de padrão:** **não** adotar MVC como padrão adicional, **não** misturar padrões arquiteturais concorrentes (ex.: MVI separado ou presenters) e **não** criar arquitetura híbrida sem ADR formalmente aprovado.
+
+### 4.2. Fronteiras obrigatórias das camadas
+
+| Camada | Pacotes em `:app` | Responsabilidades obrigatórias | Dependências permitidas | Dependências e práticas **proibidas** |
 |---|---|---|---|---|
-| **Presentation** | `app/`, `core/designsystem/`, `core/ui/`, `feature/*` | Telas Jetpack Compose, componentes reutilizáveis, `ViewModel`, `UiState` imutável, navegação entre as 9 ferramentas, diálogos de confirmação, tratamento visual de permissões (`RECORD_AUDIO`) | `application`, `domain/model`, `core/common`, Material 3, Android UI | `data/` direto (Room DAO, Retrofit, OkHttp, Firebase SDK, SQLite) |
-| **Application** | `application/usecase/` | Casos de uso coesos e orquestração transacional (`MaterializeRecurrencesUseCase`, `DecomposeTaskUseCase`, `SuggestNextTaskUseCase`, `TaskmasterSessionUseCase`, `CompleteTaskUseCase`, `CompileAndReviewUseCase`, `ExportBackupUseCase`, `RestoreBackupUseCase`) | `domain` (`model`, `service`, `repository`, `port`), `core/common` | Jetpack Compose, Android `View`/`Context`, `data/` |
-| **Domain** | `domain/model/`, `domain/service/`, `domain/repository/`, `domain/port/` | Modelos de domínio puros, enums, regras (`RN-001`..`RN-012`), `RecurrenceScheduleCalculator`, `TaskSuggestionScorer`, `UndoRedoStack`, interfaces de repositório e portas (`AiGateway`, `AiProvider`, `SpeechTranscriber`, `ExportWriter`, `BackupStorage`) | Apenas Kotlin stdlib, `kotlinx.coroutines`, `java.time` (desugaring) e `core/common` | Android SDK, Room, Retrofit, Firebase, `application`, `feature` |
-| **Infrastructure / Data** | `data/local/`, `data/repository/`, `data/ai/`, `data/speech/`, `data/export/` | Banco Room (`AppDatabase`), entidades SQLite, DAOs, `Migration`s, implementações de repositórios, `AiGatewayImpl` e adaptadores `AiProvider`, `AndroidSpeechTranscriber`, codecs (`JSON`, `Markdown`, `iCal`, `CSV`), `DataStore`, `SystemClock` | `domain`, `core/common`, Room, Moshi/OkHttp/Firebase AI, Android APIs (`SpeechRecognizer`, SAF) | Compose, `ViewModel`, `feature`, `application` |
+| **App (Composition Root)** | `app/` | Ponto único de composição: `Application`, `MainActivity`, `AppContainer` (injeção manual por construtor), `NavHost` e `Routes`. Conecta implementações concretas às portas/repositórios de `domain/` e inicializa o app. | `feature/`, `application/`, `domain/`, `data/`, `core/` | Conter regras de negócio, lógica de tela extensa ou consultas SQL diretas |
+| **Presentation / Feature** | `core/designsystem/`, `core/ui/`, `feature/*` | Telas Jetpack Compose, componentes visuais reutilizáveis, `ViewModel`s, `UiState` imutável, recebimento de eventos do usuário, encaminhamento de operações à camada `Application`, exibição de resultados/erros e permissões visuais (`RECORD_AUDIO`). | `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3/Android UI | Acessar DAOs/Room/SQLite/DataStore diretamente; executar regras de negócio; implementar cálculos de recorrência ou priorização; conhecer implementações concretas de IA, STT ou persistência; importar classes internas de outra `feature/*` |
+| **Application** | `application/usecase/` | Casos de uso coesos, orquestração de operações, coordenação de fluxos entre ferramentas, coordenação de transações/operações compostas e aplicação das regras de negócio por meio dos modelos e serviços de `domain/`. | `domain/` (`model`, `service`, `repository`, `port`), `core/common/`, `kotlinx.coroutines` | Depender de Jetpack Compose, Android UI/`Context`/`View`, `data/`, `feature/` ou `app/`; concentrar regras de negócio em `ViewModel`s |
+| **Domain** | `domain/model/`, `domain/service/`, `domain/repository/`, `domain/port/` | Entidades e modelos de domínio, regras de negócio e invariantes (`RN-001`..`RN-012`), serviços determinísticos (`RecurrenceScheduleCalculator`, `TaskSuggestionScorer`, `UndoRedoStack`), contratos de repositórios e portas de integração (`AiGateway`, `AiProvider`, `SpeechTranscriber`, `ExportWriter`, `BackupStorage`). | Apenas Kotlin stdlib, `kotlinx.coroutines`, `java.time` (desugaring) e `core/common/` | **Qualquer** dependência de Android SDK, Compose, Room, SQLite, Retrofit, OkHttp, Moshi, Firebase, provedores externos, `application/`, `data/`, `feature/` ou `app/` |
+| **Data / Infrastructure** | `data/local/`, `data/repository/`, `data/ai/`, `data/speech/`, `data/export/` | Banco Room (`AppDatabase`), entidades SQLite, DAOs, `Migration`s, `UserPreferencesDataStore`, implementações concretas dos repositórios, adaptadores de IA (`AiGatewayImpl`, provedores) e transcrição (`AndroidSpeechTranscriber`), integrações com APIs, exportação/importação/backup e mapeadores entidade ↔ modelo de domínio (`SystemClock`). | `domain/`, `core/common/`, Room, Moshi/OkHttp/Retrofit/Firebase AI, Android APIs (`SpeechRecognizer`, SAF, DataStore) | Compose, `ViewModel`, `feature/`, `application/` ou `app/` |
 
-### 4.2. Organização de módulos e pacotes
+> **Observação sobre `core/common/`:** é Kotlin **puro** (`AppError`, `AppResult`, `Clock`, `DispatchersProvider`, `IdGenerator`). Não pode depender de Android SDK, Compose, Room nem das camadas `application/`, `data/`, `feature/` ou `app/`.
 
-**Decisão pragmática para uso pessoal:** manter **um único módulo Gradle `:app`** (build mais rápido e menos boilerplate de configuração), porém com **fronteiras rígidas de pacotes por camada e funcionalidade** (*ports & adapters*), permitindo fatiar em múltiplos módulos Gradle apenas se o tamanho do código ou o tempo de build vierem a justificar.
+### 4.3. Direção obrigatória das dependências
+
+Regras estritas de grafo acíclico direcionado (DAG):
+1. `Presentation` (`feature/*`, `core/designsystem/`, `core/ui/`) **→** `Application` e modelos necessários de `Domain` (`domain/model/`).
+2. `Application` **→** `Domain` (e `core/common/`).
+3. `Data` **→** `Domain` (implementa contratos de `domain/repository/` e `domain/port/`).
+4. `Domain` **→** *nenhuma outra camada* (apenas `core/common/` e Kotlin stdlib/`kotlinx.coroutines`/`java.time`).
+5. `App` (`app/`) é o **único** ponto de composição autorizado a conectar `Presentation`, `Application`, `Domain` e `Data`.
+6. **Isolamento entre Features:** nenhuma `feature.<A>` pode importar diretamente telas, `ViewModel`s ou componentes internos de `feature.<B>`.
+
+Toda integração entre ferramentas (ex.: `Compiler → Magic ToDo`, `Chef → Magic ToDo`, `Estimator ↔ Magic ToDo`, `Taskmaster ↔ Magic ToDo`) ocorre exclusivamente por:
+- **Casos de uso** em `application/usecase/` apoiados nos contratos e modelos de `domain/`;
+- **Navegação** via rotas string e argumentos simples coordenados pelo `NavHost` em `app/`.
+
+### 4.4. Organização e modularização pragmática
+
+- **Módulo Gradle único `:app` inicialmente:** builds mais rápidos, menos boilerplate e manutenção simples para um app pessoal — nenhum módulo Gradle adicional deve ser criado sem justificativa técnica objetiva (ex.: tempo de build ou reuso entre apps).
+- **Fronteiras internas explícitas:** separação por camada (`app/`, `core/`, `domain/`, `application/`, `data/`) e organização vertical por funcionalidade em `feature/*`.
+- **Anti-overengineering (regra de parcimônia):** é proibido criar interfaces, classes base genéricas, *mappers* ou casos de uso artificiais apenas para aumentar a contagem de arquivos. Toda abstração criada precisa ter uma **responsabilidade clara e justificativa técnica identificável** (ex.: isolar I/O/infraestrutura, proteger invariante, desacoplar provedor plugável ou permitir teste unitário puro).
 
 ```text
 com.example/                       # namespace mantido; applicationId ajustado na Etapa 1
-├── app/                           # MainActivity, Application, AppContainer (DI manual), NavHost
+├── app/                           # Composition Root: Application, MainActivity, AppContainer, NavHost, Routes
 ├── core/
 │   ├── common/                    # Kotlin puro: AppError, AppResult, Clock, DispatchersProvider, IdGenerator
 │   ├── designsystem/              # Tokens M3, SpicinessSlider, ConfirmDialog, Empty/ErrorState
 │   └── ui/                        # AdaptiveScaffold (NavBar / NavRail), UndoSnackbar
-├── domain/                        # Kotlin puro (sem Android SDK, Room ou Retrofit)
+├── domain/                        # Kotlin puro (zero Android SDK, Compose, Room, Retrofit, Firebase)
 │   ├── model/                     # TaskList, TaskItem, Subtask, RecurrenceRule, ExecutionSession, ...
 │   ├── port/                      # AiGateway, AiProvider, SpeechTranscriber, ExportWriter, BackupStorage
 │   ├── repository/                # TaskRepository, RecurrenceRepository, SessionRepository, HistoryRepository, ...
 │   └── service/                   # RecurrenceScheduleCalculator, TaskSuggestionScorer, UndoRedoStack
-├── application/                   # Orquestração de casos de uso (sem Compose nem data/)
+├── application/                   # Orquestração e transações (zero Compose, Android UI ou data/)
 │   └── usecase/
 │       ├── todo/                  # CRUD, Decompose, Estimate, Prioritize, Bulk, Template, Export/Import
 │       ├── recurrence/            # ConvertToRecurring, Materialize, EditScope, EndRule, DeleteRule
 │       ├── taskmaster/            # SuggestNext, Start/Pause/Resume/FinishSession, CompleteTask
 │       ├── tools/                 # Formalize, Judge, Explain, Consult, Compile, Estimate, Chef
 │       └── backup/                # ExportBackupUseCase, RestoreBackupUseCase
-├── data/                          # Infraestrutura (implementa domain/repository e domain/port)
+├── data/                          # Infrastructure (implementa contratos de domain/)
 │   ├── local/
 │   │   ├── db/                    # AppDatabase, Converters, Migrations
-│   │   ├── entity/                # Entidades Room (Seção 6)
-│   │   ├── dao/                   # DAOs especializados com consultas enxutas
+│   │   ├── entity/                # Entidades Room (Seção 6) + mappers entidade <-> domínio
+│   │   ├── dao/                   # DAOs especializados (uso restrito a data/)
 │   │   └── prefs/                 # UserPreferencesDataStore (tema, provedor ativo, última aba)
 │   ├── repository/                # Implementações Room + @Transaction
 │   ├── ai/                        # AiGatewayImpl, PromptTemplates, SchemaValidators, providers/
 │   ├── speech/                    # AndroidSpeechTranscriber (pt-BR), adaptadores futuros
 │   └── export/                    # BackupJsonCodec, MarkdownExporter, ICalExporter, TodoistCsvExporter
-└── feature/                       # Presentation (Compose + ViewModel)
+└── feature/                       # Presentation (Compose + ViewModel + UDF; isoladas entre si)
     ├── magictodo/                 # Tela, componentes, MagicToDoViewModel, modais de recorrência/templates
     ├── taskmaster/                # Execução guiada, timer pausável, TaskmasterViewModel
     ├── formalizer/                # Transformação, favoritos, comparação lado a lado
@@ -495,28 +528,27 @@ com.example/                       # namespace mantido; applicationId ajustado n
     └── settings/                  # Histórico geral das ferramentas, backup/restauração, provedor de IA
 ```
 
-### 4.3. Injeção de dependência
+### 4.5. Injeção de dependência (Composition Root)
 
-- **AppContainer manual por construtor** (sem Hilt/Dagger/Koin nesta versão): transparente, zero código gerado extra, inicialização preguiçosa (*lazy*) por componente e fácil substituição por *fakes* nos testes unitários e Robolectric.
+- **`AppContainer` manual por construtor** em `app/` (sem Hilt/Dagger/Koin nesta versão): transparente, inicialização preguiçosa (*lazy*) por componente, conexão explícita de implementações concretas (`data/`) às portas (`domain/`) e substituição trivial por *fakes* em testes unitários e Robolectric.
 
-### 4.4. Gerenciamento de estado
+### 4.6. Gerenciamento de estado (MVVM + UDF)
 
-- **Unidirectional Data Flow (UDF):** cada `feature` expõe `StateFlow<FeatureUiState>` imutável coletado com `collectAsStateWithLifecycle()`.
-- **Fonte reativa única:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas via `Flow` direto do Room; mutações persistem no banco e refletem automaticamente tanto no **Magic ToDo** quanto no **Taskmaster** (`RN-001`, `RN-002`).
-- **Estados selados:** operações assíncronas de IA e transcrição usam `sealed interface` (`Idle`, `Loading`/`Listening`, `Success`, `Error`), impedindo estados impossíveis e preservando sempre o texto digitado pelo usuário (`RNF-009`, `RN-010`).
-- **Undo/Redo no Magic ToDo (`RF-001.19`):** `UndoRedoStack` em memória com limite configurável (ex.: 30 comandos reversíveis), usando **Command Pattern** com operações inversas atômicas no Room (criar/excluir/editar/concluir/reordenar/bulk actions). O estado não é perdido em rotação porque o `ViewModel` sobrevive a mudanças de configuração. (Ações destrutivas irreversíveis como exclusão definitiva de regra recorrente exibem diálogo de confirmação explícito.)
-- **Temporizador do Taskmaster (`RF-004.4`):** estado baseado em timestamps reais persistido na tabela **`execution_sessions`** (`state`, `planned_duration_seconds`, `accumulated_elapsed_seconds`, `last_resumed_at_ms`, `paused_at_ms`, `ended_at_ms`). Isso garante retomada precisa inclusive após pausa, troca de app ou encerramento do processo pelo SO (*process death*), sem depender apenas de `SavedStateHandle`.
+- **Ciclo unidirecional (UDF):** `View (Compose)` emite eventos selados (`UiEvent`/ações do `ViewModel`) → `ViewModel` aciona casos de uso em `application/usecase/` → estado retorna em `StateFlow<FeatureUiState>` imutável coletado com `collectAsStateWithLifecycle()`.
+- **Fonte reativa única:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas via `Flow` exposto por `domain/repository/` (implementado pelo Room em `data/`); mutações refletem automaticamente em **Magic ToDo** e **Taskmaster** (`RN-001`, `RN-002`).
+- **Estados selados:** operações assíncronas de IA e transcrição usam `sealed interface` (`Idle`, `Loading`/`Listening`, `Success`, `Error`), impedindo estados impossíveis e preservando sempre o texto digitado (`RNF-009`, `RN-010`).
+- **Undo/Redo no Magic ToDo (`RF-001.19`):** `UndoRedoStack` em `domain/service/` (Command Pattern em memória, limite de 30 comandos reversíveis) orquestrado pelos casos de uso em `application/usecase/todo/`, sobrevivendo à rotação via `ViewModel`. Ações irreversíveis exibem diálogo de confirmação explícito.
+- **Temporizador do Taskmaster (`RF-004.4`):** estado baseado em timestamps reais persistido em **`execution_sessions`** (`state`, `planned_duration_seconds`, `accumulated_elapsed_seconds`, `last_resumed_at_ms`, `paused_at_ms`, `ended_at_ms`), garantindo retomada após pausa, troca de app ou *process death*.
 
-### 4.5. Navegação entre as 9 ferramentas
+### 4.7. Navegação entre as 9 ferramentas
 
-- Navegação simples e direta seguindo a organização do Goblin Tools:
-  - Em telas **Compact** (smartphones): barra de navegação principal enxuta (acesso imediato a *Magic ToDo*, *Taskmaster*, *Compiler* e menu/drawer ou folha *"Ferramentas"* com todas as 9 ferramentas + *Histórico/Backup/Configurações*).
-  - Em telas **Medium/Expanded** (tablets/foldables): `NavigationRail` ou drawer lateral fixo exibindo as 9 ferramentas.
-  - **Rotas string estruturadas** no `navigation-compose` (constantes tipadas em `Routes.kt`, com argumentos codificados) — decisão consolidada no `ADR-009` para evitar adicionar o plugin `kotlinx-serialization` quando `Moshi` já está ativo no template.
+- **Coordenada exclusivamente pelo `NavHost` em `app/`** usando **rotas string estruturadas** (`Routes.kt`, `ADR-009`), sem acoplamento direto entre `feature/*` e sem adicionar plugin `kotlinx-serialization` (pois `Moshi` já está ativo).
+- Em telas **Compact** (smartphones): barra de navegação principal enxuta (*Magic ToDo*, *Taskmaster*, *Compiler* e menu/folha *"Ferramentas"* com as 9 ferramentas + *Histórico/Backup/Configurações*).
+- Em telas **Medium/Expanded** (tablets/foldables): `NavigationRail` ou drawer lateral fixo exibindo as 9 ferramentas.
 
-### 4.6. Tratamento de erros
+### 4.8. Tratamento de erros
 
-Hierarquia selada `AppError`:
+Hierarquia selada `AppError` (em `core/common/`, Kotlin puro):
 - `NetworkUnavailable`, `AiTimeout`, `AiRateLimited`, `AiInvalidResponse(rawSummary)`, `AiProviderNotConfigured`, `AiSafetyRefusal`
 - `SpeechPermissionDenied(permanently)`, `SpeechUnavailable`, `SpeechNoMatch`, `SpeechAudioError`
 - `StorageReadError`, `StorageWriteError`, `BackupCorrupted(reason)`, `BackupVersionUnsupported(version)`
@@ -524,19 +556,58 @@ Hierarquia selada `AppError`:
 
 **Regra invariante:** nenhuma falha de IA, rede, parse ou STT apaga texto digitado ou altera silenciosamente registros do Room (`RNF-009`, `RN-010`, `RN-012`).
 
-### 4.7. Bibliotecas complementares avaliadas (justificativa técnica)
+### 4.9. Arquitetura verificável automaticamente (Konsist e alternativa ArchUnit)
+
+Para que a arquitetura seja um **contrato executado**, e não apenas texto, as fronteiras entre pacotes devem ser verificadas automaticamente pela suíte `./gradlew :app:testDebugUnitTest` desde a **Etapa 1** (`ADR-012`).
+
+#### Avaliação técnica de compatibilidade com o projeto real
+
+Versões verificadas diretamente em `gradle/libs.versions.toml`, `app/build.gradle.kts` e `gradle/wrapper/gradle-wrapper.properties`:
+- **Kotlin:** `2.4.21`
+- **JUnit:** `4.13.2`
+- **Gradle Wrapper:** `9.3.1` (runtime do Gradle 9 exige **JDK 17+**)
+- **Android `compileOptions`:** `JavaVersion.VERSION_11` (bytecode Android compilado em Java 11; **distinto** do JDK de runtime que executa Gradle/testes JVM)
+- **AGP:** `9.1.1`
+
+| Ferramenta | Compatibilidade Kotlin `2.4.21` | Compatibilidade JUnit `4.13.2` | Requisito Java (runtime) | Tipo de análise | Recomendação e trade-offs |
+|---|---|---|---|---|---|
+| **Konsist** (`com.lemonappdev:konsist`) | **Compatível:** parser embutido (`kotlin-compiler-embeddable`); matriz oficial cobre Kotlin `2.3.x` e `2.4.x` (`1.0.0-beta.1` inclusive empacota `2.4.21`) | **Suporte nativo** a JUnit 4 (`@Test` padrão) | `0.17.3` (estável): **Java 11+**; `0.18.1` (estável) e `1.0.0-beta.1` (beta): **Java 17+** | **Código-fonte (AST/PSI Kotlin)** | **Ferramenta primária recomendada:** excelente legibilidade para idiomatismos Kotlin (`object`, *top-level functions*, extensões, Compose), valida imports/pacotes/nomenclatura/anotações/visibilidade sem esperar geração de bytecode. Na Etapa 1, preferir **`0.18.1` estável** (JDK 17+ do Gradle 9.3.1) ou **`0.17.3`** se houver restrição a Java 11; evitar versão `beta` (`1.0.0-beta.1`) em produção enquanto não estabilizar. |
+| **ArchUnit** (`com.tngtech.archunit:archunit` + `archunit-junit4` `1.5.1`) | **Compatível** (independe do compilador Kotlin) | **Suporte nativo** via `ArchUnitRunner` (`archunit-junit4`) | **Java 11+** (suporta bytecode Java 11 e superiores) | **Bytecode JVM compilado (ASM)** | **Alternativa/fallback oficial:** não depende de `kotlin-compiler-embeddable` nem de versão beta e valida dependências efetivamente resolvidas no bytecode. Trade-off: menos ergonômico para regras de código-fonte Kotlin (funções *top-level*, *typealias*, imports sem uso e nomes *mangled*). |
+
+#### Limitação conhecida e mitigação honesta
+Nenhuma ferramenta estática detecta 100% de **regras de negócio disfarçadas** dentro de um `ViewModel` quando escritas apenas com stdlib Kotlin pura. Portanto, a proteção combina:
+1. **Testes automatizados (`ARQ-001`..`ARQ-010`)** bloqueando qualquer violação estrutural de camada, pacote, import, isolamento entre Features, localização de `*UseCase` / `*Dao` / `*ViewModel` e exposição mutável de `MutableStateFlow`.
+2. **Revisão técnica obrigatória por etapa** garantindo que cálculos de domínio, invariantes de recorrência e priorização residam exclusivamente em `domain/service/` e `application/usecase/`.
+
+#### Regras arquiteturais automatizáveis (identificadores `ARQ-*`)
+
+| ID | Regra obrigatória | Verificação automatizada (`ArchitectureTest`) |
+|---|---|---|
+| **ARQ-001** | `domain/` é Kotlin puro | Nenhum arquivo em `..domain..` importa `android..`, `androidx..`, `com.google.firebase..`, `retrofit2..`, `okhttp3..`, `com.squareup.moshi..`, `..data..`, `..application..`, `..feature..` ou `..app..` |
+| **ARQ-002** | `application/` não depende de UI nem infraestrutura | Nenhum arquivo em `..application..` importa `androidx.compose..`, `android..`, `androidx.room..`, `..data..`, `..feature..` ou `..app..` |
+| **ARQ-003** | `Presentation`/`Feature` não acessa `Data` nem persistência | Nenhum arquivo em `..feature..`, `..core.designsystem..` ou `..core.ui..` importa `..data..`, `androidx.room..`, `androidx.datastore..`, `retrofit2..`, `okhttp3..` ou `com.google.firebase..` |
+| **ARQ-004** | `Data` depende apenas de `Domain` e `core/common` | Nenhum arquivo em `..data..` importa `androidx.compose..`, `androidx.lifecycle.ViewModel`, `..feature..`, `..application..` ou `..app..` |
+| **ARQ-005** | Isolamento total entre `Features` | Nenhum arquivo em `..feature.<X>..` importa qualquer classe de `..feature.<Y>..` (`X != Y`) |
+| **ARQ-006** | DAOs restritos à camada `Data` | Interfaces/classes `@Dao` ou `*Dao` residem exclusivamente em `..data.local.dao..` e só são referenciadas por `..data.local.db..` e `..data.repository..` |
+| **ARQ-007** | Casos de uso restritos a `Application` | Classes `*UseCase` residem exclusivamente em `..application.usecase..` e não importam Compose, Android UI ou `..data..` |
+| **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não dependem de `..data..` nem DAOs e não expõem `MutableStateFlow` público |
+| **ARQ-009** | `core/common/` é Kotlin puro | Nenhum arquivo em `..core.common..` importa `android..`, `androidx..`, `..domain..`, `..application..`, `..data..`, `..feature..` ou `..app..` |
+| **ARQ-010** | `app/` é o único Composition Root | Somente classes em `..app..` podem combinar simultaneamente imports de `..feature..`, `..application..`, `..domain..` e `..data..` |
+
+### 4.10. Bibliotecas complementares avaliadas (justificativa técnica)
 
 > **Lembrete:** nenhuma dependência foi adicionada ou descomentada nesta execução documental.
 
 | Biblioteca | Situação no template | Recomendação | Justificativa técnica |
 |---|---|---|---|
-| `androidx.navigation:navigation-compose` (`2.8.9`) | Comentada em `app/build.gradle.kts` | **Habilitar na Etapa 1** | Backstack nativo, deep links internos entre ferramentas (ex.: Estimator ↔ Magic ToDo, Compiler → Magic ToDo) e integração com `SavedStateHandle` |
-| `androidx.datastore:datastore-preferences` (`1.1.7`) | Comentada em `app/build.gradle.kts` | **Habilitar na Etapa 1** | Persistência assíncrona leve de preferências (tema, aba ativa, `Spiciness` padrão, provedor IA selecionado, `lastLookaheadDays`) fora do SQLite relacional |
-| `Moshi` (`1.15.2` + `ksp`) | **Já ativa** no template | **Manter (decisão consolidada — ADR-009)** | Já está configurada com KSP para JSON de IA, payload de `tool_history` e backup JSON; evita segunda biblioteca de serialização. |
+| `androidx.navigation:navigation-compose` (`2.8.9`) | Comentada em `app/build.gradle.kts` | **Habilitar na Etapa 1** | Backstack nativo e navegação entre as 9 ferramentas coordenada por `app/` (`Routes.kt`, `ADR-009`) |
+| `androidx.datastore:datastore-preferences` (`1.1.7`) | Comentada em `app/build.gradle.kts` | **Habilitar na Etapa 1** | Persistência assíncrona leve de preferências em `data/local/prefs/` fora do SQLite relacional |
+| `Moshi` (`1.15.2` + `ksp`) | **Já ativa** no template | **Manter (decisão consolidada — ADR-009)** | Já configurada com KSP para JSON de IA, payload de `tool_history` e backup JSON; evita segunda biblioteca de serialização |
 | `androidx.room:room-testing` (`2.7.0`) | Não listada | **Adicionar na Etapa 1** | Obrigatória para `MigrationTestHelper` validar migrações SQLite reais (`RNF-005`, `CA-016`) |
+| `com.lemonappdev:konsist` (`0.18.1` estável; ou `0.17.3` se Java 11) | Não listada (`testImplementation`) | **Adicionar na Etapa 1 (`ADR-012`)** | Verificação automatizada das fronteiras arquiteturais (`ARQ-001`..`ARQ-010`) com JUnit 4; fallback oficial: `archunit-junit4` (`1.5.1`) |
 | `androidx.paging:paging-runtime` / `paging-compose` | Não listada | **Avaliar apenas na Etapa 6 (opcional)** | Útil se o histórico (`tool_history` / ocorrências concluídas) crescer a milhares de linhas; para listas ativas, `LIMIT/OFFSET` + índices já bastam |
 | `androidx.work:work-runtime-ktx` | Não listada | **Opcional (não obrigatória)** | Materialização sob demanda ao abrir/retomar o app já garante corretude e idempotência (`RF-010.7`). Só adicionar se houver requisito futuro de notificações/lembretes em background |
-| `org.jetbrains.kotlinx:kotlinx-datetime` ou `java.time` com core library desugaring | Não listada | **Habilitar desugaring `java.time` na Etapa 1** | Como `minSdk = 24`, *core library desugaring* dá acesso seguro a `LocalDate`, `LocalTime`, `ZoneId` e `YearMonth` (essenciais para recorrência mensal e DST) sem biblioteca extra |
+| *Core library desugaring* (`java.time`) | Não listada | **Habilitar na Etapa 1** | Como `minSdk = 24`, dá acesso seguro a `LocalDate`, `LocalTime`, `ZoneId` e `YearMonth` em `domain/` sem biblioteca extra |
 | `com.squareup.okhttp3:mockwebserver` | Não listada (`testImplementation`) | **Adicionar na Etapa 3** | Testar timeouts, HTTP 429/500 e JSON malformado nos adaptadores de IA sem rede real |
 | `app.cash.turbine:turbine` | Não listada (`testImplementation`) | **Opcional na Etapa 1** | Facilita asserções determinísticas sobre `Flow` / `StateFlow` nos testes unitários |
 | `sh.calvin.reorderable:reorderable` (ou `pointerInput` nativo) | Não listada | **Avaliar na Etapa 2** | Drag-and-drop acessível e suave em `LazyColumn` para `RF-001.7`; implementação nativa Compose evita dependência externa se simples o bastante |
@@ -571,14 +642,19 @@ flowchart LR
     Core <-->|"Exportar / Importar /\nBackup / Restaurar"| SAF
 ```
 
-### 5.2. Diagrama de arquitetura em camadas
+### 5.2. Diagrama de arquitetura em camadas e direção das dependências
 
 ```mermaid
 flowchart TB
-    subgraph Presentation["Presentation Layer (app/, core/designsystem/, core/ui/, feature/*)"]
+    subgraph AppRoot["App — Composition Root (app/)"]
+        Composition["Application · MainActivity · AppContainer · NavHost / Routes"]
+    end
+
+    subgraph Presentation["Presentation Layer (core/designsystem/, core/ui/, feature/*)"]
         Screens["9 Telas das Ferramentas\n+ Configurações / Histórico"]
-        ViewModels["ViewModels\n(StateFlow / SavedStateHandle)"]
-        Screens <-->|"Eventos UI / UiState imutável"| ViewModels
+        ViewModels["ViewModels (MVVM)\nStateFlow UiState imutável"]
+        Screens -->|"Eventos UI (UDF)"| ViewModels
+        ViewModels -->|"UiState imutável (UDF)"| Screens
     end
 
     subgraph Application["Application Layer (application/usecase/)"]
@@ -589,13 +665,13 @@ flowchart TB
         UC_Data["backup/\n(ExportBackup, RestoreBackup)"]
     end
 
-    subgraph Domain["Domain Layer (domain/ — Kotlin puro)"]
+    subgraph Domain["Domain Layer (domain/ — Kotlin puro, zero dependências externas)"]
         Models["model/\n(TaskItem, Subtask, RecurrenceRule,\nExecutionSession, TaskTemplate, ...)"]
         Services["service/\n(RecurrenceScheduleCalculator,\nTaskSuggestionScorer, UndoRedoStack)"]
-        Ports["repository/ e port/\n(Task/Recurrence/Session/HistoryRepo,\nAiGateway, AiProvider, SpeechTranscriber,\nExportWriter, BackupStorage)"]
+        Ports["repository/ e port/\n(Contratos de Repositório,\nAiGateway, AiProvider, SpeechTranscriber,\nExportWriter, BackupStorage)"]
     end
 
-    subgraph Data["Infrastructure / Data Layer (data/)"]
+    subgraph Data["Data / Infrastructure Layer (data/)"]
         RoomDB[("local/db + entity + dao\n(Room / SQLite + WAL + FKs)")]
         Prefs["local/prefs\n(DataStore Preferences)"]
         Repos["repository/\n(Implementações Room + @Transaction)"]
@@ -604,25 +680,32 @@ flowchart TB
         Codecs["export/\n(JSON, Markdown, iCal, CSV)"]
     end
 
+    Composition --> Presentation
+    Composition --> Application
+    Composition --> Data
+    Composition --> Domain
+
     ViewModels --> Application
-    ViewModels -->|"tipos imutáveis"| Models
+    ViewModels -->|"modelos imutáveis"| Models
     Application --> Domain
     Repos --> RoomDB
     Data -.->|"implementa contratos"| Ports
 ```
 
-### 5.3. Diagrama de componentes / módulos (pacotes internos em `:app`)
+> **Invariante visual:** `Domain` não possui setas saindo para `Application`, `Presentation`, `Data` ou `App`; `Presentation` nunca aponta para `Data`; e `App` é o único nó conectado às quatro camadas.
+
+### 5.3. Diagrama de componentes / módulos internos em `:app` (Features isoladas)
 
 ```mermaid
 flowchart TB
-    AppRoot["app/\nMainActivity · Application · AppContainer · NavHost"]
+    AppRoot["app/ (Composition Root)\nMainActivity · Application · AppContainer · NavHost · Routes"]
 
     subgraph Core["core/"]
         Common["common/ (Kotlin puro)\nAppError · AppResult · Clock · Dispatchers · UUID"]
         Design["designsystem/ e ui/\nTheme · SpicinessSlider · AdaptiveScaffold"]
     end
 
-    subgraph Features["feature/ (Presentation)"]
+    subgraph Features["feature/ (Presentation — isoladas entre si, sem imports cruzados)"]
         F1["magictodo/"]
         F2["taskmaster/"]
         F3["formalizer/"]
@@ -658,17 +741,16 @@ flowchart TB
     Features --> Design
     Features --> AppLayer
     Features --> DModel
+    Features --> Common
     AppLayer --> DModel
-    DRepo --> DRoom
-    DataPkg -.->|"implementa interfaces"| DModel
-    F8 -.->|"navegação com rascunhos revisados"| F1
-    F9 -.->|"navegação com etapas da receita"| F1
-    F7 -.->|"seleciona/retorna tarefa"| F1
-    F1 -.->|"mesma fonte de tarefas"| F2
-    DomainPkg --> Common
     AppLayer --> Common
+    DRepo --> DRoom
+    DataPkg -.->|"implementa contratos"| DModel
     DataPkg --> Common
+    DModel --> Common
 ```
+
+> **Isolamento entre Features (`ARQ-005`):** não há arestas entre `F1..F10`. Qualquer comunicação entre ferramentas (ex.: `Compiler → Magic ToDo`, `Chef → Magic ToDo`, `Estimator ↔ Magic ToDo`, `Taskmaster ↔ Magic ToDo`) passa pelos casos de uso em `application/usecase/` + modelos/contratos em `domain/` e pela navegação coordenada por `app/` (`NavHost` + `Routes`).
 
 ### 5.4. Diagrama de casos de uso
 
@@ -1786,6 +1868,7 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 | **Backup e restauração** | JUnit + Room Robolectric | Exportação JSON → validação SHA-256 → restauração limpa → paridade total; rejeição segura de backup corrompido sem destruir dados atuais | `CA-014`, `CA-015`, `RNF-010` |
 | **Transcrição (`pt-BR`)** | JUnit + `FakeSpeechTranscriber` | Máquina de estados (idle/listening/partial-opcional/final/cancel/error), preservação de `baseTextSnapshot`, fallback sem `onPartialResults`, API `< 31` vs `31+` offline e permissão negada | `CA-008`, `RNF-013`, `RNF-018` |
 | **Interface (UI)** | Compose UI Test (`compose-ui-test-junit4`) em Robolectric | Criação/edição/conclusão de tarefa, filtros, drag-and-drop, comparação lado a lado no Formalizer, telas de todas as 9 ferramentas, `48.dp` touch targets e `contentDescription` | `CA-001`..`CA-008`, `CA-017` |
+| **Arquitetura (fronteiras)** | **Konsist** (JUnit 4; fallback `ArchUnit` `1.5.1`) em `./gradlew :app:testDebugUnitTest` | Pureza de `domain/` e `core/common/`, ausência de `data/`/DAO em `feature/` e `application/`, isolamento entre Features, localização de `*UseCase`/`*Dao`/`*ViewModel`, UDF (`StateFlow` imutável) e `app/` como único Composition Root | `RNF-011`, **`ARQ-001`..`ARQ-010`** (obrigatório da Etapa 1 à 6) |
 | **Desempenho** | Dataset sintético (30k tarefas / 100k subtarefas) + `EXPLAIN QUERY PLAN` + `StrictMode` | Ausência de full scans críticos, paginação do histórico, fluidez e cold start | `RNF-006`, `RNF-007`, `RNF-008`, `RNF-016` |
 
 ### 10.2. Cobertura explícita dos Testes Especiais de Recorrência
@@ -1810,59 +1893,61 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 
 O desenvolvimento está dividido em **6 etapas sequenciais** respeitando dependências arquiteturais e funcionais reais. **Nenhuma etapa deve ser iniciada antes da revisão e aprovação expressa desta especificação.**
 
-### Etapa 1 — Fundação, arquitetura base e persistência Room
-- **Objetivo:** estabelecer o esqueleto limpo do projeto, navegação principal, banco Room v1 e infraestrutura de testes.
-- **Escopo:** ajustar `applicationId`, `app_name` e `metadata.json`; criar `core/`, `domain/`, `application/`, `data/local/`, `AppDatabase` com todas as entidades da Seção 6 (incluindo FKs compostas, `execution_sessions` e índices); `AppContainer`; `DataStore`; `AdaptiveScaffold` com rotas string estruturadas (ADR-009); configurar *core library desugaring* (`java.time`), `exportSchema = true`, `navigation-compose`, `datastore-preferences` e `room-testing`.
-- **Dependências:** aprovação expressa deste `README.md` v1.1 e definição apenas das decisões mínimas de identidade necessárias para estruturar o projeto (`app_name` e confirmação de `applicationId`, Pendência 4a da Seção 13.4). **Não depende** da escolha do provedor de IA, STT ou exportações extras.
-- **Requisitos envolvidos:** `RNF-001`..`RNF-008`, `RNF-011`, `RNF-015`, `RNF-016`, `RN-001`, `RN-012`.
-- **Entregáveis:** app compilando com navegação das 9 ferramentas, schema Room `1.json` exportado, `AppContainer` e testes de schema/constraints (inclusive FKs compostas).
-- **Critérios de conclusão:** banco abre com `foreign_keys = ON`, `UNIQUE`, FKs compostas e índices criados; cold start sem bloqueio; navegação adaptativa funcional.
-- **Testes necessários:** testes Room de inserção/FK composta/UNIQUE/`ON DELETE RESTRICT`/`ON DELETE SET NULL` e teste de fumaça Robolectric da navegação.
+### Etapa 1 — Fundação, arquitetura base, proteção de fronteiras e persistência Room
+- **Objetivo:** estabelecer o esqueleto limpo do projeto sob **Clean Architecture pragmática + MVVM + UDF**, proteger as fronteiras com testes automatizados, montar navegação principal e criar o banco Room v1.
+- **Escopo:** ajustar `applicationId`, `app_name` e `metadata.json`; criar estrutura de pacotes `app/`, `core/common/`, `core/designsystem/`, `core/ui/`, `domain/`, `application/usecase/`, `data/` e stubs de `feature/*`; definir contratos de repositório/portas em `domain/`; implementar `AppContainer` (Composition Root), `AdaptiveScaffold` com rotas string (`ADR-009`) e `UserPreferencesDataStore`; criar `AppDatabase` com todas as entidades da Seção 6 (FKs compostas, `execution_sessions`, `previous_rule_id`/`replaced_by_rule_id` e índices); configurar *core library desugaring* (`java.time`), `exportSchema = true`, `navigation-compose`, `datastore-preferences`, `room-testing` e **Konsist** (validando JDK/compatibilidade; fallback `archunit-junit4` conforme `ADR-012`); criar `ArchitectureTest` cobrindo **`ARQ-001`..`ARQ-010`**.
+- **Dependências:** aprovação expressa deste `README.md` v1.2 e definição apenas das decisões mínimas de identidade necessárias para estruturar o projeto (`app_name` e confirmação de `applicationId`, Pendência 4a da Seção 13.4). **Não depende** da escolha do provedor de IA, STT ou exportações extras.
+- **Requisitos envolvidos:** `RNF-001`..`RNF-008`, `RNF-011`, `RNF-015`, `RNF-016`, `RN-001`, `RN-012`, **`ARQ-001`..`ARQ-010`**.
+- **Entregáveis:** app compilando com navegação das 9 ferramentas, schema Room `1.json` exportado, `AppContainer`, contratos entre camadas documentados em código, dependências permitidas/proibidas protegidas por `ArchitectureTest` verde e testes de schema/constraints.
+- **Critérios de conclusão:** banco abre com `foreign_keys = ON`, `UNIQUE`, FKs compostas e índices criados; cold start sem bloqueio; navegação adaptativa funcional; **100% dos testes arquiteturais (`ARQ-001`..`ARQ-010`) passando sem violações**.
+- **Testes necessários:** `ArchitectureTest` (`Konsist`/fallback `ArchUnit`), testes Room de inserção/FK composta/UNIQUE/`ON DELETE RESTRICT`/`ON DELETE SET NULL` e teste de fumaça Robolectric da navegação.
 
 ### Etapa 2 — Núcleo do Magic ToDo (sem IA e sem recorrência)
 - **Objetivo:** entregar gerenciamento local completo de listas e tarefas offline.
-- **Escopo:** abas independentes (criar/renomear/excluir/remover vazias), CRUD de tarefas e subtarefas multinível, `due_date`/`due_time` opcionais, conclusão, drag-and-drop, filtro por categoria, ocultar concluídas, marcar todas como não concluídas, limpar concluídas/estimativas/lista, operações em lote, `UndoRedoStack`, templates locais (`task_templates`) e exportação/importação (`JSON`, `Markdown`, `iCal VTODO/VEVENT`, `CSV Todoist`).
-- **Dependências:** Etapa 1.
-- **Requisitos envolvidos:** `RF-001.1`..`RF-001.4`, `RF-001.7`..`RF-001.10`, `RF-001.14`..`RF-001.22`, `RN-001`, `RN-012`, `CA-001`, `CA-003`, `CA-014`, `CA-017`.
+- **Escopo:** abas independentes (criar/renomear/excluir/remover vazias), CRUD de tarefas e subtarefas multinível, `due_date`/`due_time` opcionais, conclusão, drag-and-drop, filtro por categoria, ocultar concluídas, marcar todas como não concluídas, limpar concluídas/estimativas/lista, operações em lote, `UndoRedoStack` (`domain/service/`), templates locais (`task_templates`) e exportação/importação (`JSON`, `Markdown`, `iCal VTODO/VEVENT`, `CSV Todoist`) via casos de uso em `application/usecase/todo/` e `ExportWriter` em `data/export/`.
+- **Dependências:** Etapa 1 concluída com `ArchitectureTest` verde.
+- **Requisitos envolvidos:** `RF-001.1`..`RF-001.4`, `RF-001.7`..`RF-001.10`, `RF-001.14`..`RF-001.22`, `RN-001`, `RN-012`, `CA-001`, `CA-003`, `CA-014`, `CA-017`, **`ARQ-001`..`ARQ-010`**.
 - **Entregáveis:** Magic ToDo plenamente utilizável offline, com compartilhamento nativo via Android Sharesheet.
-- **Critérios de conclusão:** todas as operações manuais funcionam sem rede, com undo/redo e persistência após reinício.
-- **Testes necessários:** unitários do `UndoRedoStack`, testes Room de reordenação/bulk/templates, round-trip de export/import e testes UI de CRUD/filtros.
+- **Critérios de conclusão:** todas as operações manuais funcionam sem rede, com undo/redo e persistência após reinício; **zero violações em `ArchitectureTest` (`ARQ-001`..`ARQ-010`)**.
+- **Testes necessários:** unitários do `UndoRedoStack`, testes Room de reordenação/bulk/templates, round-trip de export/import, testes UI de CRUD/filtros e `ArchitectureTest` verde.
 
 ### Etapa 3 — Camada de IA desacoplada + recursos IA do Magic ToDo + Estimator
 - **Objetivo:** conectar a camada `AiGateway` / `AiProvider` plugável e habilitar recursos inteligentes de tarefas.
-- **Escopo:** implementar `AiGatewayImpl`, `PromptTemplates`, validadores JSON, provedor aprovado na revisão (Firebase AI Logic e/ou BYOK), tratamento de erro/offline, tela de configuração de IA; decomposição com *Spiciness*, categoria automática por emoji, estimativa individual e em conjunto, priorização IA no Magic ToDo; tela **Estimator** integrada bidirecionalmente com Magic ToDo; gravação em `tool_history`.
-- **Dependências:** Etapa 2 e definição definitiva do provedor de IA/credenciais (`ADR-005`, Pendência 1 da Seção 13.4).
-- **Requisitos envolvidos:** `RF-001.5`, `RF-001.6`, `RF-001.8`, `RF-001.11`..`RF-001.13`, `RF-007`, `RNF-009`, `RNF-014`, `RNF-017`, `RN-009`, `RN-010`, `RN-011`, `CA-002`, `CA-004`, `CA-017`.
+- **Escopo:** implementar `AiGatewayImpl`, `PromptTemplates`, validadores JSON e provedor aprovado (`data/ai/`), tratamento de erro/offline, tela de configuração de IA; decomposição com *Spiciness*, categoria automática por emoji, estimativa individual e em conjunto, priorização IA no Magic ToDo; tela **Estimator** integrada ao Magic ToDo exclusivamente por casos de uso e navegação de `app/`; gravação em `tool_history`.
+- **Dependências:** Etapa 2 concluída com `ArchitectureTest` verde e definição definitiva do provedor de IA/credenciais (`ADR-005`, Pendência 1 da Seção 13.4).
+- **Requisitos envolvidos:** `RF-001.5`, `RF-001.6`, `RF-001.8`, `RF-001.11`..`RF-001.13`, `RF-007`, `RNF-009`, `RNF-014`, `RNF-017`, `RN-009`, `RN-010`, `RN-011`, `CA-002`, `CA-004`, `CA-017`, **`ARQ-001`..`ARQ-010`**.
 - **Entregáveis:** Magic ToDo completo com IA + Estimator funcional + modo degradado seguro.
-- **Critérios de conclusão:** falhas de rede/JSON inválido nunca perdem dados; estimativa do Estimator só grava no Magic ToDo mediante ação do usuário.
-- **Testes necessários:** testes com `MockWebServer` / `FakeAiProvider` para respostas válidas, 429, 500, timeout e JSON truncado; testes de integração Estimator ↔ Magic ToDo.
+- **Critérios de conclusão:** falhas de rede/JSON inválido nunca perdem dados; estimativa do Estimator só grava no Magic ToDo mediante ação do usuário; **zero violações em `ArchitectureTest` (`ARQ-001`..`ARQ-010`)**.
+- **Testes necessários:** testes com `MockWebServer` / `FakeAiProvider` para respostas válidas, 429, 500, timeout e JSON truncado; testes de integração Estimator ↔ Magic ToDo; `ArchitectureTest` verde.
 
 ### Etapa 4 — Taskmaster e integração bidirecional com Magic ToDo
 - **Objetivo:** permitir execução focada de uma tarefa por vez consumindo diretamente as tarefas do Magic ToDo.
-- **Escopo:** seleção de lista, visualização de tarefas disponíveis, `TaskSuggestionScorer` (prazos, atraso, categorias, horário do dia, prioridade), escolha manual, **ciclo de sessão persistido em `execution_sessions` (`RUNNING`/`PAUSED`/`COMPLETED`/`INTERRUPTED`/`ABANDONED`)**, estimativa automática quando ausente, decomposição na dificuldade, conclusão sincronizada com Magic ToDo e tela de histórico de execuções anteriores.
-- **Dependências:** Etapa 3.
-- **Requisitos envolvidos:** `RF-004.1`..`RF-004.9`, `RN-002`, `RN-009`, `CA-005`.
+- **Escopo:** seleção de lista, visualização de tarefas disponíveis, `TaskSuggestionScorer` (`domain/service/`), escolha manual, **ciclo de sessão persistido em `execution_sessions` (`RUNNING`/`PAUSED`/`COMPLETED`/`INTERRUPTED`/`ABANDONED`)**, estimativa automática quando ausente, decomposição na dificuldade, conclusão sincronizada com Magic ToDo via `application/usecase/taskmaster/` e tela de histórico de execuções anteriores — sem imports diretos entre `feature/taskmaster` e `feature/magictodo`.
+- **Dependências:** Etapa 3 concluída com `ArchitectureTest` verde.
+- **Requisitos envolvidos:** `RF-004.1`..`RF-004.9`, `RN-002`, `RN-009`, `CA-005`, **`ARQ-001`..`ARQ-010`**.
 - **Entregáveis:** Taskmaster completo sem duplicação de tarefas e com retomada pós-*process death*.
-- **Critérios de conclusão:** concluir ou decompor no Taskmaster atualiza instantaneamente a mesma linha no Magic ToDo; timer persiste após pausa, troca de app e encerramento do processo.
-- **Testes necessários:** unitários do `TaskSuggestionScorer`, integração Taskmaster ↔ Magic ToDo e validação de `execution_sessions` (única aberta + transição de estados + `ON DELETE SET NULL`) com relógio falso.
+- **Critérios de conclusão:** concluir ou decompor no Taskmaster atualiza instantaneamente a mesma linha no Magic ToDo; timer persiste após pausa, troca de app e encerramento do processo; **zero violações em `ArchitectureTest` (`ARQ-001`..`ARQ-010`)**.
+- **Testes necessários:** unitários do `TaskSuggestionScorer`, integração Taskmaster ↔ Magic ToDo, validação de `execution_sessions` (única aberta + transição de estados + `ON DELETE SET NULL`) com relógio falso e `ArchitectureTest` verde.
 
 ### Etapa 5 — Tarefas recorrentes com reprodução de subtarefas
 - **Objetivo:** implementar integralmente a extensão de recorrência no Magic ToDo e sua execução no Taskmaster.
-- **Escopo:** `RecurrenceScheduleCalculator` puro, `MaterializeRecurrencesUseCase` idempotente, clonagem topológica de subtarefas, UI de configuração/edição/encerramento/exclusão (escopos: *só esta ocorrência* vs *definição futura*), tratamento visual de atrasadas e ação *Ignorar*, aba/filtro de histórico concluído paginado, consideração de ocorrências atrasadas/disponíveis no Taskmaster.
-- **Dependências:** Etapa 4.
-- **Requisitos envolvidos:** `RF-010.1`..`RF-010.7`, `RN-003`..`RN-007`, `CA-009`..`CA-013`, **Testes A–L** (sendo A–E, G, H, I e K de recorrência/integridade, J de conclusão direta sem sessão e F/L de Taskmaster/sessão aberta).
+- **Escopo:** `RecurrenceScheduleCalculator` puro (`domain/service/`), `MaterializeRecurrencesUseCase` idempotente (`application/usecase/recurrence/`), clonagem topológica de subtarefas, UI de configuração/edição conteúdo × agendamento/encerramento/exclusão, tratamento visual de atrasadas e ação *Ignorar*, aba/filtro de histórico concluído paginado, consideração de ocorrências atrasadas/disponíveis no Taskmaster.
+- **Dependências:** Etapa 4 concluída com `ArchitectureTest` verde.
+- **Requisitos envolvidos:** `RF-010.1`..`RF-010.7`, `RN-003`..`RN-007`, `CA-009`..`CA-013`, **Testes A–L** (sendo A–E, G, H, I e K de recorrência/integridade, J de conclusão direta sem sessão e F/L de Taskmaster/sessão aberta), **`ARQ-001`..`ARQ-010`**.
 - **Entregáveis:** sistema completo de tarefas recorrentes integrado ao Magic ToDo e ao Taskmaster.
-- **Critérios de conclusão:** todos os **Testes Especiais A–L** passando sem exceção.
-- **Testes necessários:** unitários cobrindo todas as frequências e cenários extremos (dia 31, bissexto, DST, 6 meses offline), Room constraints/FK composta/tombstone e testes de integração A–L.
+- **Critérios de conclusão:** todos os **Testes Especiais A–L** passando sem exceção e **zero violações em `ArchitectureTest` (`ARQ-001`..`ARQ-010`)**.
+- **Testes necessários:** unitários cobrindo todas as frequências e cenários extremos (dia 31, bissexto, DST, 6 meses offline), Room constraints/FK composta/tombstone, testes de integração A–L e `ArchitectureTest` verde.
 
 ### Etapa 6 — Ferramentas restantes, voz no Compiler, backup completo e validação final
 - **Objetivo:** concluir as 9 ferramentas, entregar a transcrição de voz interna em `pt-BR` e fechar longevidade/backup/validação.
-- **Escopo:** **Formalizer** (tons, *Spiciness*, favoritos, tons personalizados, comparação lado a lado), **Judge** (aviso de probabilidade, sugestão de resposta, multi-turno), **Professor** (profundidade, exemplos, regerar), **Consultant** (contexto, opções, prós/contras, recomendação), **Chef** (ingredientes, equipamentos, habilidade, envio ao Magic ToDo), **Compiler** (brain dump, revisão obrigatória, envio ao Magic ToDo, `AndroidSpeechTranscriber` `pt-BR` com fluxo de permissão `RECORD_AUDIO`, cancelamento e preservação de texto); tela de histórico geral paginado; **backup/restauração SAF completo com SHA-256**; regras `backup_rules.xml` / `data_extraction_rules.xml`; testes de migração e dataset sintético de desempenho.
-- **Dependências:** Etapa 5 e definição definitiva da estratégia de transcrição `pt-BR` (`ADR-006`, Pendência 2 da Seção 13.4).
-- **Requisitos envolvidos:** `RF-002`, `RF-003`, `RF-005`, `RF-006`, `RF-008` (+ voz), `RF-009`, `RNF-010`, `RNF-012`, `RNF-013`, `RNF-018`, `RN-008`, `CA-006`, `CA-007`, `CA-008`, `CA-015`, `CA-016`.
+- **Escopo:** **Formalizer**, **Judge**, **Professor**, **Consultant**, **Chef** e **Compiler** (+ `AndroidSpeechTranscriber` `pt-BR` em `data/speech/` sob porta `SpeechTranscriber` em `domain/port/`); tela de histórico geral paginado; **backup/restauração SAF completo com SHA-256**; regras `backup_rules.xml` / `data_extraction_rules.xml`; testes de migração e dataset sintético de desempenho.
+- **Dependências:** Etapa 5 concluída com `ArchitectureTest` verde e definição definitiva da estratégia de transcrição `pt-BR` (`ADR-006`, Pendência 2 da Seção 13.4).
+- **Requisitos envolvidos:** `RF-002`, `RF-003`, `RF-005`, `RF-006`, `RF-008` (+ voz), `RF-009`, `RNF-010`, `RNF-012`, `RNF-013`, `RNF-018`, `RN-008`, `CA-006`, `CA-007`, `CA-008`, `CA-015`, `CA-016`, **`ARQ-001`..`ARQ-010`**.
 - **Entregáveis:** aplicativo completo com todas as 9 ferramentas e as 2 extensões, backup restaurável e suíte de testes verde.
-- **Critérios de conclusão:** 100% dos critérios `CA-001`..`CA-017` validados, checklist de segurança/permissões verificado e `EXPLAIN QUERY PLAN` / `StrictMode` sem alertas críticos.
-- **Testes necessários:** integração das ferramentas restantes, ciclo completo de backup/restore, `FakeSpeechTranscriber`, `MigrationTestHelper` e smoke test sintético de volume.
+- **Critérios de conclusão:** 100% dos critérios `CA-001`..`CA-017` validados, **zero violações em `ArchitectureTest` (`ARQ-001`..`ARQ-010`)**, checklist de segurança/permissões verificado e `EXPLAIN QUERY PLAN` / `StrictMode` sem alertas críticos.
+- **Testes necessários:** integração das ferramentas restantes, ciclo completo de backup/restore, `FakeSpeechTranscriber`, `MigrationTestHelper`, smoke test sintético de volume e `ArchitectureTest` verde.
+
+> **Regra transversal de encerramento de etapa:** nenhuma etapa (1 a 6) poderá ser marcada como concluída se introduzir violações às regras `ARQ-001`..`ARQ-010` ou se `ArchitectureTest` falhar em `./gradlew :app:testDebugUnitTest`.
 
 ---
 
@@ -1928,7 +2013,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RNF-008 | Sem operações pesadas na Main thread | `data/`, `application/` | `Dispatchers.IO/Default` | — | `StrictMode` (debug) | Não iniciado |
 | RNF-009 | Sem perda em falhas de IA/rede | `feature/`, `domain/` | `UiState` selado | — | Testes de erro IA | Não iniciado |
 | RNF-010 | Backup e restauração | `data/export`, `feature/settings` | `BackupJsonCodec`, `RestoreBackupUseCase` | Todas as tabelas | Ciclo export → wipe → restore | Não iniciado |
-| RNF-011 | Separação domínio × aplicação × infraestrutura | `domain/`, `application/`, `data/` | Clean MVVM + Ports & Adapters | — | Arquitetura / review | Não iniciado |
+| RNF-011 | Separação domínio × aplicação × infraestrutura | `domain/`, `application/`, `data/`, `feature/`, `app/` | Clean Architecture + MVVM + UDF (`ADR-001`) | — | `ArchitectureTest` (`ARQ-001`..`ARQ-010`) | Não iniciado |
 | RNF-012 | Testes automatizados para regras críticas | `app/src/test` | Suítes JUnit/Robolectric | — | `./gradlew testDebugUnitTest` | Não iniciado |
 | RNF-013 | Tratar permissões e erros de transcrição | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber` | — | Testes permissão/erro/API | Não iniciado |
 | RNF-014 | Provedor IA substituível | `domain/port`, `data/ai` | `AiProvider` | — | Teste troca de `FakeAiProvider` | Não iniciado |
@@ -1967,6 +2052,23 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | CA-017 | Funções básicas sem IA | `feature/magictodo`, `feature/taskmaster` | `DisabledOfflineProvider` | `tasks`, `subtasks` | Teste modo offline | Não iniciado |
 | Testes A–L | Recorrência (A–F), FK composta (G), reagendamento (H), catch-up/`max_occurrences` (I), conclusão direta sem sessão (J), troca de agendamento (K) e sessão aberta em exclusão/regras (L) | `application/usecase/recurrence`, `data/local`, `feature/taskmaster` | `MaterializeRecurrencesUseCase`, `CompleteTaskUseCase` | `recurrence_rules`, `tasks`, `subtasks`, `execution_sessions` | `RecurrenceSpecTest` | Não iniciado |
 
+### 12.2. Matriz de rastreabilidade arquitetural (`ARQ-001`..`ARQ-010`)
+
+> Regras arquiteturais possuem identificadores próprios (`ARQ-*`), separados dos requisitos funcionais (`RF-*`), não funcionais (`RNF-*`), regras de negócio (`RN-*`) e critérios de aceitação (`CA-*`).
+
+| ID | Camadas envolvidas | Dependências permitidas | Dependências proibidas | Teste automatizado | Etapa | Critério de aceitação |
+|---|---|---|---|---|---|---|
+| **ARQ-001** | `domain/` | Kotlin stdlib, `kotlinx.coroutines`, `java.time`, `core/common/` | `android.*`, `androidx.*`, Compose, Room, Retrofit, OkHttp, Moshi, Firebase, `application/`, `data/`, `feature/`, `app/` | `ArchitectureTest.domainMustRemainPure` | Etapa 1–6 | Zero imports externos/de camada em `domain/` |
+| **ARQ-002** | `application/` | `domain/`, `core/common/`, `kotlinx.coroutines` | Compose, Android UI/`Context`/`View`, Room, `data/`, `feature/`, `app/` | `ArchitectureTest.applicationMustNotDependOnUiOrData` | Etapa 1–6 | Casos de uso sem dependência de UI ou infraestrutura |
+| **ARQ-003** | `feature/`, `core/designsystem/`, `core/ui/` | `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3 | `data/`, Room, DAOs, DataStore, Retrofit, OkHttp, Firebase | `ArchitectureTest.presentationMustNotAccessData` | Etapa 1–6 | Nenhuma tela ou `ViewModel` acessa persistência ou SDK de rede/IA |
+| **ARQ-004** | `data/` | `domain/`, `core/common/`, Room, Moshi/OkHttp/Retrofit/Firebase, Android APIs | Compose, `ViewModel`, `feature/`, `application/`, `app/` | `ArchitectureTest.dataMustOnlyDependOnDomain` | Etapa 1–6 | Implementações isoladas cumprindo contratos de `domain/` |
+| **ARQ-005** | `feature/<X>` × `feature/<Y>` | `application/`, `domain/model/`, `core/*` | Imports diretos entre pacotes de features distintas | `ArchitectureTest.featuresMustBeIsolated` | Etapa 1–6 | Integração entre ferramentas apenas via casos de uso e `NavHost` em `app/` |
+| **ARQ-006** | `data/local/dao/` | `data/local/entity/`, Room | Uso de `@Dao`/`*Dao` fora de `data/local/db/` e `data/repository/` | `ArchitectureTest.daosRestrictedToDataLayer` | Etapa 1–6 | Zero referências a DAOs fora da camada `data/` |
+| **ARQ-007** | `application/usecase/` | `domain/`, `core/common/` | Classes `*UseCase` fora de `application/usecase/` ou com imports de UI/`data/` | `ArchitectureTest.useCasesRestrictedToApplication` | Etapa 1–6 | Orquestração centralizada e testável em `application/usecase/` |
+| **ARQ-008** | `feature/*` (`*ViewModel`) | `application/`, `domain/model/`, `androidx.lifecycle.ViewModel`, `StateFlow` | `*ViewModel` fora de `feature/`, acesso a `data/`, `MutableStateFlow` público, regras de recorrência/priorização | `ArchitectureTest.viewModelsFollowMvvmUdf` + revisão | Etapa 1–6 | UDF garantido (`StateFlow` imutável) e lógica de negócio fora dos ViewModels |
+| **ARQ-009** | `core/common/` | Kotlin stdlib, `kotlinx.coroutines`, `java.time` | `android.*`, `androidx.*`, `domain/`, `application/`, `data/`, `feature/`, `app/` | `ArchitectureTest.coreCommonMustRemainPure` | Etapa 1–6 | Núcleo utilitário 100% puro e reutilizável |
+| **ARQ-010** | `app/` (Composition Root) | `feature/`, `application/`, `domain/`, `data/`, `core/` | Outros pacotes combinando `feature/` + `data/`; regras de negócio em `app/` | `ArchitectureTest.onlyAppIsCompositionRoot` + revisão | Etapa 1–6 | Somente `app/` conecta implementações concretas e inicializa o app |
+
 ---
 
 ## 13. Riscos, decisões arquiteturais (ADRs) e pendências
@@ -1975,7 +2077,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 
 | ADR | Decisão proposta | Alternativas consideradas | Justificativa | Impacto |
 |---|---|---|---|---|
-| **ADR-001** | Arquitetura Clean MVVM local-first em **módulo único `:app`** com fronteiras rígidas de pacotes | Multi-módulo Gradle desde o dia 1; MVC simples sem domínio | Preserva princípios de engenharia do AppFlowy (isolamento, testabilidade, local-first) sem overhead prematuro de Gradle multi-módulo para app pessoal | Builds rápidos; possível fatiamento futuro se crescer |
+| **ADR-001** | **Consolidada:** **Clean Architecture pragmática + MVVM + UDF** em **módulo único `:app`**, com `app/` como único Composition Root, `domain/` e `core/common/` puros e isolamento entre `feature/*` (sem MVC nem padrões concorrentes) | Multi-módulo Gradle desde o dia 1; MVC simples sem domínio; Clean MVVM genérico com `app/` dentro de Presentation | Preserva princípios de engenharia do AppFlowy (isolamento, testabilidade, local-first) sem overhead prematuro de Gradle multi-módulo para app pessoal | Builds rápidos; contrato único e verificável; fatiamento futuro viável se crescer |
 | **ADR-002** | Separar `recurrence_rules` + `recurrence_template_subtasks` de `tasks`, convertendo `T0` em `occurrence_index = 1`, distinguindo `occurrence_date` (imutável) × `due_date` (editável) e usando tombstone `DELETED` | Clonar última concluída; manter regra virtual sem materializar subtarefas | Garante independência, histórico imutável, idempotência no SQLite e edição futura determinística | Duas colunas de data distintas e tombstone sem subtarefas |
 | **ADR-003** | `due_date`/`due_time` opcionais em tarefas avulsas (obrigatórios em ocorrências recorrentes) e `priority` com padrão `NONE` invisível | Omitir datas como no Magic ToDo web | Resolve a divergência Magic ToDo web × Taskmaster Android (`RF-004.8`, `RF-010`) sem poluir visualmente tarefas simples | Fidelidade visual ao Goblin Tools preservada quando sem prazo/prioridade |
 | **ADR-004** | UUID v4 (`TEXT`) como PK + datas duais (`epoch_ms` UTC + `local_date` `YYYY-MM-DD` + `timezone_id`) | `Long` autoincremento; apenas `epoch_ms` | Evita colisões em backup/restore e bugs de DST na virada do dia | Negligenciável em escala pessoal |
@@ -1986,15 +2088,17 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | **ADR-009** | **Consolidada:** manter `Moshi` (já ativo com KSP) para JSON e usar **rotas string estruturadas** no `navigation-compose` | Adicionar plugin `kotlinx-serialization` | Evita duas bibliotecas de serialização e mudanças extras no Gradle | Sem plugin extra de compilação |
 | **ADR-010** | **Consolidada:** `execution_sessions` criada **somente** pelo Taskmaster (conclusão direta no Magic ToDo não gera sessão artificial); resolução transacional obrigatória de `RUNNING`/`PAUSED` antes de exclusão/tombstone/regra; `ON DELETE SET NULL` + snapshots e `ON DELETE RESTRICT` em `task_lists` | Criar sessões de duração zero no Magic ToDo; manter `execution_history` separada com `ON DELETE CASCADE` | Garante retomada real pós-*process death*, histórico fiel apenas ao que foi executado no Taskmaster e zero sessões órfãs | Um único modelo de execução coerente entre timer e histórico |
 | **ADR-011** | **Consolidada:** `lookaheadDays = 0`, `MAX_CATCHUP_OCCURRENCES = 30`, `max_occurrences` comparado a `occurrence_index` lógico por série, **alteração de conteúdo** atualiza a regra (`revision+1`), **alteração de agendamento** encerra a série antiga e cria nova (`previous_rule_id`/`replaced_by_rule_id`) com cursores/contadores próprios, e FKs compostas nas árvores de subtarefas | Reescrever `start_date`/`frequency` na mesma regra misturando históricos; usar `generated_count` para encerrar | Evita poluir listas, impede lacunas/mistura de séries e garante integridade referencial no SQLite | Linhagem clara entre séries substituídas e gestão em *"Séries recorrentes"* |
+| **ADR-012** | **Consolidada:** proteger automaticamente `ARQ-001`..`ARQ-010` com **Konsist** em JUnit 4 (`0.18.1` estável em JDK 17+ ou `0.17.3` se Java 11+) desde a Etapa 1; **ArchUnit `1.5.1` (`archunit-junit4`)** como fallback oficial por bytecode JVM | Revisão apenas manual; depender de beta `1.0.0-beta.1` sem validar estabilidade; criar módulos Gradle apenas para barrar imports | Garante que violações arquiteturais quebrem o CI/testes imediatamente sem overhead de multi-módulo | Suite `ArchitectureTest` executada em `./gradlew :app:testDebugUnitTest` em todas as etapas |
 
 ### 13.2. Classificação epistemológica (Fatos × Decisões × Hipóteses)
 
 - **Fatos verificados nesta execução:**
-  - Estrutura real do repositório, versões em `gradle/libs.versions.toml`, presença de `firebase-ai`, `firebase-appcheck-recaptcha` e `firebase-appcheck-debug` no template, e ausência de `README.md` prévio.
+  - Estrutura real do repositório, versões em `gradle/libs.versions.toml` (`Kotlin 2.4.21`, `JUnit 4.13.2`, `AGP 9.1.1`, `Gradle 9.3.1`, `compileOptions = JavaVersion.VERSION_11`), presença de `firebase-ai`, `firebase-appcheck-recaptcha` e `firebase-appcheck-debug` no template, e ausência de `README.md` prévio.
+  - Documentação oficial do **Konsist** (`0.17.3` Java 11+; `0.18.1` estável e `1.0.0-beta.1` Java 17+; suporte nativo a JUnit 4 e Kotlin `2.3.x`/`2.4.x` via `kotlin-compiler-embeddable`) e do **ArchUnit** (`1.5.1`, bytecode JVM via ASM, compatível com Java 11 bytecode e JUnit 4).
   - Documentação oficial do **Firebase App Check**: Play Integrity é o provedor padrão/recomendado no Android; **reCAPTCHA Enterprise** está em *Preview* no Android (sem SLA e sujeito ao ciclo do reCAPTCHA Mobile SDK); Debug provider é apenas para dev local.
   - Documentação oficial do **Android `SpeechRecognizer`**: `isOnDeviceRecognitionAvailable` exige API 31+, `EXTRA_PREFER_OFFLINE` é apenas preferência (não garantia) e `EXTRA_PARTIAL_RESULTS` pode ser ignorado pelo serviço.
   - Documentação pública do **Goblin Tools**: 9 ferramentas, botão *Prioritize* na web, ausência de `due_date` no Magic ToDo web, menção a *deadlines* no Taskmaster Android, templates embutidos na web e customizados/histórico (50 itens)/tons personalizados no Pro.
-- **Decisões arquiteturais consolidadas (ADR-001 a ADR-011):** prontas para revisão e aprovação técnica.
+- **Decisões arquiteturais consolidadas (ADR-001 a ADR-012):** prontas para revisão e aprovação técnica.
 - **Hipóteses a validar na implementação:**
   - Comportamento interno de datas e níveis de prioridade no app Android pago oficial do Goblin Tools (não inspecionável publicamente).
   - Qualidade e suporte offline real do `SpeechRecognizer` em `pt-BR` no aparelho físico do proprietário.
@@ -2013,6 +2117,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | **R7:** Migração futura quebrando histórico antigo | Média | Alto | `exportSchema = true`, `MigrationTestHelper`, sem `fallbackToDestructiveMigration()` em release e backup JSON SHA-256. |
 | **R8:** Crescimento de `tool_history` / `execution_sessions` | Baixa | Baixo | Consultas paginadas sob demanda e limpeza manual opcional. |
 | **R9:** `RECORD_AUDIO` negada permanentemente | Média | Baixo | Fallback manual completo no Compiler + explicação e atalho para ajustes do SO. |
+| **R10:** Incompatibilidade de JDK/parser no Konsist ou lógica de negócio disfarçada em stdlib nos ViewModels | Baixa | Médio | Validar Konsist `0.18.1` (JDK 17+) ou `0.17.3` (Java 11+) logo na Etapa 1; fallback oficial `archunit-junit4` (`1.5.1`) + revisão técnica por etapa. |
 
 ### 13.4. Pendências humanas restantes (decisões exclusivas do proprietário)
 
@@ -2024,7 +2129,7 @@ As decisões técnicas resolvidas por engenharia (arquitetura em módulo único,
 4. **Identidade do aplicativo e preferência de prazos (`ADR-003`):**
    - **4a. [Exigida antes da Etapa 1]** definir o nome curto na tela inicial (`app_name`) e confirmar o `applicationId` único para estruturar o projeto (ex.: manter ou ajustar o nome de exibição *"Goblin's Brain"*).
    - **4b. [Não bloqueia a Etapa 1]** caso utilize o Goblin Tools Android oficial, sinalizar antes da Etapa 2 se algum comportamento de prazo/prioridade deve divergir do `ADR-003`.
-5. **[Exigida antes da Etapa 1] Autorização para iniciar a implementação:** aprovação expressa deste `README.md` v1.1 revisado.
+5. **[Exigida antes da Etapa 1] Autorização para iniciar a implementação:** aprovação expressa deste `README.md` v1.2 revisado (incluindo o contrato `Clean Architecture + MVVM + UDF` e `ADR-012`).
 
 ---
 
@@ -2045,7 +2150,9 @@ As decisões técnicas resolvidas por engenharia (arquitetura em módulo único,
 - AppFlowy (referência de engenharia): https://github.com/appflowy-io/appflowy
 - Firebase AI Logic & App Check (Android): https://firebase.google.com/docs/ai-logic / https://firebase.google.com/docs/app-check/android/play-integrity-provider
 - Android `SpeechRecognizer` & `RecognizerIntent`: https://developer.android.com/reference/android/speech/SpeechRecognizer / https://developer.android.com/reference/android/speech/RecognizerIntent
+- Konsist (testes de arquitetura Kotlin): https://github.com/LemonAppDev/konsist / https://docs.konsist.lemonappdev.com/
+- ArchUnit (fallback de testes arquiteturais por bytecode JVM): https://www.archunit.org/
 
 ---
 
-**Próximo passo:** revisão final deste `README.md` v1.1 com resposta apenas à **Pendência 4a** (nome do app) e à **Pendência 5** (aprovação) para iniciar a **Etapa 1**; as escolhas de IA (`Pendência 1`) e transcrição (`Pendência 2`) serão solicitadas apenas antes das Etapas 3 e 6, respectivamente.
+**Próximo passo:** revisão final deste `README.md` v1.2 com resposta apenas à **Pendência 4a** (nome do app) e à **Pendência 5** (aprovação) para iniciar a **Etapa 1**; a validação prática do `Konsist` (`0.18.1` × `0.17.3`, fallback `ArchUnit`) ocorre tecnicamente na própria Etapa 1, e as escolhas de IA (`Pendência 1`) e transcrição (`Pendência 2`) serão solicitadas apenas antes das Etapas 3 e 6, respectivamente.

@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Goblin's Brain",
+  "description": "Aplicativo Android pessoal baseado no Goblin Tools com tarefas recorrentes, execução guiada e arquitetura offline-first.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

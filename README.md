@@ -593,7 +593,7 @@ Nenhuma ferramenta estática detecta 100% de **regras de negócio disfarçadas**
 | **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não expõem `MutableStateFlow` público, **têm dependências internas restritas (allowlist) a `..application.usecase..`, `..domain.model..` e `..core.common..`** (impedindo `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..` e DAOs) e não concentram regras de negócio ou casos de uso (verificado em conjunto com revisão técnica) |
 | **ARQ-009** | `core/common/` é Kotlin puro | Nenhum arquivo em `..core.common..` importa `android..`, `androidx..`, `..domain..`, `..application..`, `..data..`, `..feature..` ou `..app..` |
 | **ARQ-010** | `app/` é o único Composition Root | Somente classes em `..app..` podem combinar imports de `..feature..`, `..application..`, `..domain..` e `..data..` ou instanciar implementações concretas de infraestrutura |
-| **ARQ-011** | Implementações de repositório e portas pertencem a `Data` | Classes `*RepositoryImpl` (ou qualquer implementação concreta de interfaces em `..domain.repository..`) residem exclusivamente em `..data.repository..`; adaptadores concretos de `..domain.port..` residem em `..data.ai..`, `..data.speech..` ou `..data.export..` |
+| **ARQ-011** | Implementações de repositório e portas pertencem a `Data` | Classes `*RepositoryImpl` (ou qualquer implementação concreta de interfaces em `..domain.repository..`) residem exclusivamente em `..data.repository..`; adaptadores concretos de `..domain.port..` residem em `..data.ai..`, `..data.speech..`, `..data.export..` ou `..data.repository..` (`RoomTransactionRunner`) |
 | **ARQ-012** | Grafo de dependências acíclico (DAG) | Ausência de ciclos de importação entre pacotes de camada (`app`, `feature`, `application`, `domain`, `data`, `core.common`) e entre subpacotes de `feature/*` |
 
 #### Organização e execução de `ArchitectureTest`
@@ -2048,6 +2048,12 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 - **Requisitos envolvidos:** `RNF-001`..`RNF-008`, `RNF-011`, `RNF-015`, `RNF-016`, `RN-001`, `RN-012`, **`ARQ-001`..`ARQ-012`**.
 - **Entregáveis:** app compilando com navegação das 9 ferramentas, schema Room `1.json` exportado, `AppContainer`, contratos entre camadas documentados em código, dependências permitidas/proibidas protegidas por `ArchitectureTest` verde e testes de schema/constraints.
 - **Critério arquitetural e critérios de conclusão:** banco abre com `foreign_keys = ON`, `UNIQUE`, FKs compostas e índices criados; cold start sem bloqueio; navegação adaptativa funcional; **100% dos testes arquiteturais (`ARQ-001`..`ARQ-012`) passando em `./gradlew :app:testDebugUnitTest` sem violações nem ciclos**.
+- **Status atual:** **Concluída e verificada (`2026-12-31`).**
+  - **Identidade e Gradle:** `app_name = "Goblin's Brain"`, `applicationId = "com.symon0750.goblinsbrain"`, `namespace = "com.example"` mantido, `metadata.json` sincronizado, `rootProject.name = "Goblin's Brain"`, `coreLibraryDesugaring` (`desugar_jdk_libs:2.1.5`), KSP `room.schemaLocation = "$projectDir/schemas"`, `navigation-compose:2.8.9`, `datastore-preferences:1.1.7`, `room-testing:2.7.0` e **`konsist:0.18.1`** (compatível nativamente com Kotlin `2.4.21` e OpenJDK `21` — fallback ArchUnit não foi necessário).
+  - **Estrutura implementada:** `app/` (`GoblinsBrainApplication`, `AppContainer`, `Routes`, `AppNavHost`, `MainActivity`), `core/common/` (Kotlin puro), `core/designsystem/` (tokens M3 e componentes base), `core/ui/` (`AdaptiveScaffold`), `domain/{model,port,repository,service}/` (Kotlin puro), `application/usecase/{todo,recurrence,taskmaster,tools,backup}/`, `data/{local/{db,entity,dao,prefs},repository,ai,speech,export}/` e os 10 stubs isolados em `feature/*` com `*ViewModel.kt` e `*Screen.kt` separados.
+  - **Banco Room v1:** `AppDatabase` com `exportSchema = true` (`app/schemas/com.example.data.local.db.AppDatabase/1.json`, **11 tabelas**), WAL, `PRAGMA foreign_keys = ON`, sem `fallbackToDestructiveMigration()`, `DatabaseConstraints` (índice parcial `idx_execution_sessions_single_open` e triggers equivalentes a `CHECK`).
+  - **Validação executada (`./gradlew :app:testDebugUnitTest` + `compile_applet`):** **29/29 testes aprovados, 0 falhas, 0 erros** — `ArchitectureTest` (`12/12`, `ARQ-001`..`ARQ-012`), `AppDatabaseConstraintsTest` (`14/14`), `NavigationSmokeTest` (`1/1`), `ExampleRobolectricTest` (`1/1`) e `ExampleUnitTest` (`1/1`).
+  - **Critérios atendidos / observações:** todos os critérios da Etapa 1 atendidos. Observação: ícone adaptativo personalizado e `StrictMode` em debug não faziam parte do escopo funcional estrito da Etapa 1 e permanecem para etapas posteriores; o aviso de depreciação de `createComposeRule()` (v2) em `NavigationSmokeTest.kt` não afeta a execução.
 - **Testes necessários:** `ArchitectureTest` (`Konsist`/fallback `ArchUnit`, `ARQ-001`..`ARQ-012`), testes Room de inserção/FK composta/UNIQUE/`ON DELETE RESTRICT`/`ON DELETE SET NULL` e teste de fumaça Robolectric da navegação.
 
 ### Etapa 2 — Núcleo do Magic ToDo (sem IA e sem recorrência)
@@ -2282,9 +2288,9 @@ As decisões técnicas resolvidas por engenharia (arquitetura em módulo único,
 2. **[Exigida antes da Etapa 6] Privacidade e custo da transcrição `pt-BR` no Compiler (`ADR-006`):** confirmar se aceita iniciar com `SpeechRecognizer` nativo (zero custo, sujeito às limitações do aparelho) ou se deseja incluir opção de envio de áudio a um STT remoto. *Não bloqueia as Etapas 1 a 5.*
 3. **[Desejável até a Etapa 2] Exportações extras de terceiros (`ADR-007`):** confirmar se precisa adicionar algum formato além de JSON, Markdown, iCal (`VTODO`/`VEVENT`), CSV Todoist, Copiar e Imprimir (ex.: Notion, Asana, TickTick ou Amazing Marvin). *Não bloqueia a Etapa 1.*
 4. **Identidade do aplicativo e preferência de prazos (`ADR-003`):**
-   - **4a. [Exigida antes da Etapa 1]** definir o nome curto na tela inicial (`app_name`) e confirmar o `applicationId` único para estruturar o projeto (ex.: manter ou ajustar o nome de exibição *"Goblin's Brain"*).
+   - **4a. [Resolvida na Etapa 1]** `app_name = "Goblin's Brain"` e `applicationId = "com.symon0750.goblinsbrain"` definidos e aplicados (`namespace = "com.example"` mantido).
    - **4b. [Não bloqueia a Etapa 1]** caso utilize o Goblin Tools Android oficial, sinalizar antes da Etapa 2 se algum comportamento de prazo/prioridade deve divergir do `ADR-003`.
-5. **[Exigida antes da Etapa 1] Autorização para iniciar a implementação:** aprovação expressa deste `README.md` v1.3 revisado (incluindo o contrato `Clean Architecture + MVVM + UDF`, `ARQ-001`..`ARQ-012` e `ADR-012`).
+5. **[Resolvida na Etapa 1]** Especificação `README.md` v1.3 aprovada e **Etapa 1 concluída** (incluindo `ARQ-001`..`ARQ-012` verificados com `Konsist 0.18.1`).
 
 ---
 
@@ -2310,4 +2316,4 @@ As decisões técnicas resolvidas por engenharia (arquitetura em módulo único,
 
 ---
 
-**Próximo passo:** revisão final deste `README.md` v1.3 com resposta apenas à **Pendência 4a** (nome do app) e à **Pendência 5** (aprovação) para iniciar a **Etapa 1**; a validação prática do `Konsist` (`0.18.1` × `0.17.3`, fallback `ArchUnit`) ocorre tecnicamente na própria Etapa 1, e as escolhas de IA (`Pendência 1`) e transcrição (`Pendência 2`) serão solicitadas apenas antes das Etapas 3 e 6, respectivamente.
+**Próximo passo:** Etapa 1 concluída e validada (`29/29` testes verdes, schema Room `1.json` exportado, `Konsist 0.18.1` operacional). Aguardando autorização para iniciar a **Etapa 2** (núcleo local do Magic ToDo sem IA e sem recorrência); as decisões de IA (`Pendência 1`) e transcrição (`Pendência 2`) continuam necessárias apenas antes das Etapas 3 e 6, respectivamente.

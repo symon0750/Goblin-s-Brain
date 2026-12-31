@@ -1,3 +1,19 @@
 <resources>
-    <string name="app_name">My Application</string>
+    <string name="app_name">Goblin\'s Brain</string>
+    <string name="nav_tools_menu">Ferramentas</string>
+    <string name="nav_tools_sheet_title">Todas as ferramentas</string>
+    <string name="nav_settings">Configurações</string>
+    <string name="tool_magic_todo">Magic ToDo</string>
+    <string name="tool_taskmaster">Taskmaster</string>
+    <string name="tool_formalizer">Formalizer</string>
+    <string name="tool_judge">Judge</string>
+    <string name="tool_professor">Professor</string>
+    <string name="tool_consultant">Consultant</string>
+    <string name="tool_estimator">Estimator</string>
+    <string name="tool_compiler">Compiler</string>
+    <string name="tool_chef">Chef</string>
+    <string name="stage1_stub_badge">Fundação • Etapa 1</string>
+    <string name="stage1_ready_message">Estrutura arquitetural, navegação e persistência Room configuradas.</string>
+    <string name="cd_open_tools_menu">Abrir menu com todas as ferramentas</string>
+    <string name="cd_close_dialog">Fechar diálogo</string>
 </resources>

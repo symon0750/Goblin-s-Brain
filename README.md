@@ -1,8 +1,8 @@
 # Goblin Android (Uso Pessoal) — Especificação Funcional e Técnica
 
 > **Estado do projeto:** Pré-implementação (documentação técnica, arquitetura oficial e planejamento concluídos; implementação ainda **não autorizada**).  
-> **Versão da especificação:** 1.3 — Consolidação Definitiva das Diretrizes Arquiteturais (`Clean Architecture pragmática + MVVM + UDF`, `ARQ-001`..`ARQ-012` e proteção automatizada em módulo único `:app`; incorpora integralmente a Especificação Funcional v0.1).  
-> **Última revisão documental:** 2026-12-29.  
+> **Versão da especificação:** 1.3 — Consolidação Definitiva das Diretrizes Arquiteturais (`Clean Architecture pragmática + MVVM + UDF`, `ARQ-001`..`ARQ-012` e proteção automatizada em módulo único `:app`; inclui alinhamento dos diagramas de sequência e `ARQ-003`).  
+> **Última revisão documental:** 2026-12-31.  
 > **Plataforma:** Android nativo (Kotlin, Jetpack Compose, Room, SQLite).  
 > **Diretriz arquitetural obrigatória:** Clean Architecture pragmática + MVVM + UDF (ver Seção 4 e `ADR-001`/`ADR-012`).  
 > **Escopo desta execução:** Exclusivamente documental neste `README.md`. Nenhum código-fonte, layout, banco de dados, migração, dependência ou configuração foi alterado.
@@ -459,17 +459,17 @@ Papel exato de cada conceito:
 | Camada | Pacotes em `:app` | Responsabilidades obrigatórias | Dependências permitidas | Dependências e práticas **proibidas** |
 |---|---|---|---|---|
 | **App (Composition Root)** | `app/` | Ponto único de composição: `Application`, `MainActivity`, `AppContainer` (injeção manual por construtor), `NavHost` e `Routes`. Conecta implementações concretas às portas/repositórios de `domain/` e inicializa o app. | `feature/`, `application/`, `domain/`, `data/`, `core/` | Conter regras de negócio, lógica de tela extensa ou consultas SQL diretas |
-| **Presentation / Feature** | `core/designsystem/`, `core/ui/`, `feature/*` | Telas Jetpack Compose, componentes visuais reutilizáveis, `ViewModel`s, `UiState` imutável, recebimento de eventos do usuário, encaminhamento de operações à camada `Application`, exibição de resultados/erros e permissões visuais (`RECORD_AUDIO`). | `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3/Android UI | Acessar DAOs/Room/SQLite/DataStore diretamente; executar regras de negócio; implementar cálculos de recorrência ou priorização; conhecer implementações concretas de IA, STT ou persistência; importar classes internas de outra `feature/*` |
-| **Application** | `application/usecase/` | Casos de uso coesos, orquestração de operações, coordenação de fluxos entre ferramentas, coordenação de transações/operações compostas e aplicação das regras de negócio por meio dos modelos e serviços de `domain/`. | `domain/` (`model`, `service`, `repository`, `port`), `core/common/`, `kotlinx.coroutines` | Depender de Jetpack Compose, Android UI/`Context`/`View`, `data/`, `feature/` ou `app/`; concentrar regras de negócio em `ViewModel`s |
-| **Domain** | `domain/model/`, `domain/service/`, `domain/repository/`, `domain/port/` | Entidades e modelos de domínio, regras de negócio e invariantes (`RN-001`..`RN-012`), serviços determinísticos (`RecurrenceScheduleCalculator`, `TaskSuggestionScorer`, `UndoRedoStack`), contratos de repositórios e portas de integração (`AiGateway`, `AiProvider`, `SpeechTranscriber`, `ExportWriter`, `BackupStorage`). | Apenas Kotlin stdlib, `kotlinx.coroutines`, `java.time` (desugaring) e `core/common/` | **Qualquer** dependência de Android SDK, Compose, Room, SQLite, Retrofit, OkHttp, Moshi, Firebase, provedores externos, `application/`, `data/`, `feature/` ou `app/` |
-| **Data / Infrastructure** | `data/local/`, `data/repository/`, `data/ai/`, `data/speech/`, `data/export/` | Banco Room (`AppDatabase`), entidades SQLite, DAOs, `Migration`s, `UserPreferencesDataStore`, implementações concretas dos repositórios, adaptadores de IA (`AiGatewayImpl`, provedores) e transcrição (`AndroidSpeechTranscriber`), integrações com APIs, exportação/importação/backup e mapeadores entidade ↔ modelo de domínio (`SystemClock`). | `domain/`, `core/common/`, Room, Moshi/OkHttp/Retrofit/Firebase AI, Android APIs (`SpeechRecognizer`, SAF, DataStore) | Compose, `ViewModel`, `feature/`, `application/` ou `app/` |
+| **Presentation / Feature** | `core/designsystem/`, `core/ui/`, `feature/*` | Telas Jetpack Compose, componentes visuais reutilizáveis, `ViewModel`s, `UiState` imutável, recebimento de eventos do usuário, encaminhamento de operações à camada `Application`, exibição de resultados/erros e permissões visuais (`RECORD_AUDIO`). | `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3/Android UI | Acessar `data/*`, `domain/repository/*`, `domain/port/*`, `domain/service/*`, DAOs/Room/SQLite/DataStore diretamente; executar regras de negócio; implementar cálculos de recorrência ou priorização; conhecer implementações concretas de IA, transcrição (`STT`) ou persistência; importar classes internas de outra `feature/*` |
+| **Application** | `application/usecase/` | Casos de uso coesos (comandos e consultas `Flow`), orquestração de operações, coordenação de fluxos entre ferramentas, coordenação de transações via contrato de `Domain` e aplicação das regras de negócio por meio dos modelos e serviços de `domain/`. | `domain/` (`model`, `service`, `repository`, `port`), `core/common/`, `kotlinx.coroutines` | Depender de Jetpack Compose, Android UI/`Context`/`View`, Room, SQL, DAOs, `data/`, `feature/` ou `app/`; concentrar regras de negócio em `ViewModel`s |
+| **Domain** | `domain/model/`, `domain/service/`, `domain/repository/`, `domain/port/` | Entidades e modelos de domínio, regras de negócio e invariantes (`RN-001`..`RN-012`), serviços determinísticos (`RecurrenceScheduleCalculator`, `TaskSuggestionScorer`, `UndoRedoStack`), contratos de repositórios e portas de integração (`AiGateway`, `AiProvider`, `SpeechTranscriber`, `TransactionRunner`, `ExportWriter`, `BackupStorage`). | Apenas Kotlin stdlib, `kotlinx.coroutines`, `java.time` (desugaring) e `core/common/` | **Qualquer** dependência de Android SDK, Compose, Room, SQLite, Retrofit, OkHttp, Moshi, Firebase, provedores externos, `application/`, `data/`, `feature/` ou `app/` |
+| **Data / Infrastructure** | `data/local/`, `data/repository/`, `data/ai/`, `data/speech/`, `data/export/` | Banco Room (`AppDatabase`), entidades SQLite, DAOs, `Migration`s, `UserPreferencesDataStore`, implementações concretas dos repositórios e transações (`@Transaction` / `withTransaction`), adaptadores de IA (`AiGatewayImpl`, provedores) e transcrição (`AndroidSpeechTranscriber`), integrações com APIs, exportação/importação/backup e mapeadores entidade ↔ modelo de domínio (`SystemClock`). | `domain/`, `core/common/`, Room, Moshi/OkHttp/Retrofit/Firebase AI, Android APIs (`SpeechRecognizer`, SAF, DataStore) | Compose, `ViewModel`, `feature/`, `application/` ou `app/` |
 
 > **Observação sobre `core/common/`:** é Kotlin **puro** (`AppError`, `AppResult`, `Clock`, `DispatchersProvider`, `IdGenerator`). Não pode depender de Android SDK, Compose, Room nem das camadas `application/`, `data/`, `feature/` ou `app/`.
 
 ### 4.3. Direção obrigatória das dependências
 
 Regras estritas de grafo acíclico direcionado (DAG):
-1. `Presentation` (`feature/*`, `core/designsystem/`, `core/ui/`) **→** `Application` e modelos necessários de `Domain` (`domain/model/`).
+1. `Presentation` (`feature/*`, `core/designsystem/`, `core/ui/`) **→** `Application` e modelos necessários de `Domain` (`domain/model/` apenas — nunca `domain/repository/`, `domain/port/` ou `domain/service/`).
 2. `Application` **→** `Domain` (e `core/common/`).
 3. `Data` **→** `Domain` (implementa contratos de `domain/repository/` e `domain/port/`).
 4. `Domain` **→** *nenhuma outra camada* (apenas `core/common/` e Kotlin stdlib/`kotlinx.coroutines`/`java.time`).
@@ -495,15 +495,15 @@ com.example/                       # namespace mantido; applicationId ajustado n
 │   └── ui/                        # AdaptiveScaffold (NavBar / NavRail), UndoSnackbar
 ├── domain/                        # Kotlin puro (zero Android SDK, Compose, Room, Retrofit, Firebase)
 │   ├── model/                     # TaskList, TaskItem, Subtask, RecurrenceRule, ExecutionSession, ...
-│   ├── port/                      # AiGateway, AiProvider, SpeechTranscriber, ExportWriter, BackupStorage
+│   ├── port/                      # AiGateway, AiProvider, SpeechTranscriber, TransactionRunner, ExportWriter, BackupStorage
 │   ├── repository/                # TaskRepository, RecurrenceRepository, SessionRepository, HistoryRepository, ...
 │   └── service/                   # RecurrenceScheduleCalculator, TaskSuggestionScorer, UndoRedoStack
-├── application/                   # Orquestração e transações (zero Compose, Android UI ou data/)
+├── application/                   # Orquestração de comandos/consultas (zero Compose, Android UI, Room ou data/)
 │   └── usecase/
-│       ├── todo/                  # CRUD, Decompose, Estimate, Prioritize, Bulk, Template, Export/Import
+│       ├── todo/                  # Observe, CRUD, Decompose, Estimate, Prioritize, Bulk, Template, Export/Import
 │       ├── recurrence/            # ConvertToRecurring, Materialize, EditScope, EndRule, DeleteRule
-│       ├── taskmaster/            # SuggestNext, Start/Pause/Resume/FinishSession, CompleteTask
-│       ├── tools/                 # Formalize, Judge, Explain, Consult, Compile, Estimate, Chef
+│       ├── taskmaster/            # ObserveAvailable, SuggestNext, Start/Pause/ResumeSession, CompleteTask
+│       ├── tools/                 # Formalize, Judge, Explain, Consult, TranscribeVoice, Compile, SendCompiled, Estimate, Chef
 │       └── backup/                # ExportBackupUseCase, RestoreBackupUseCase
 ├── data/                          # Infrastructure (implementa contratos de domain/)
 │   ├── local/
@@ -535,7 +535,7 @@ com.example/                       # namespace mantido; applicationId ajustado n
 ### 4.6. Gerenciamento de estado (MVVM + UDF)
 
 - **Ciclo unidirecional (UDF):** `View (Compose)` emite eventos selados (`UiEvent`/ações do `ViewModel`) → `ViewModel` aciona casos de uso em `application/usecase/` → estado retorna em `StateFlow<FeatureUiState>` imutável coletado com `collectAsStateWithLifecycle()`.
-- **Fonte reativa única:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas via `Flow` exposto por `domain/repository/` (implementado pelo Room em `data/`); mutações refletem automaticamente em **Magic ToDo** e **Taskmaster** (`RN-001`, `RN-002`).
+- **Fonte reativa única via `Application`:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas pelos `ViewModel`s exclusivamente por meio de `Flow` exposto por **casos de uso de consulta em `application/usecase/`** (ex.: `ObserveMagicToDoUseCase`, `ObserveAvailableTasksUseCase`), que delegam aos contratos de `domain/repository/` (implementados pelo Room em `data/repository/`). **Nenhum `ViewModel` observa repositórios do `Domain` diretamente**; mutações refletem automaticamente em **Magic ToDo** e **Taskmaster** (`RN-001`, `RN-002`).
 - **Estados selados:** operações assíncronas de IA e transcrição usam `sealed interface` (`Idle`, `Loading`/`Listening`, `Success`, `Error`), impedindo estados impossíveis e preservando sempre o texto digitado (`RNF-009`, `RN-010`).
 - **Undo/Redo no Magic ToDo (`RF-001.19`):** `UndoRedoStack` em `domain/service/` (Command Pattern em memória, limite de 30 comandos reversíveis) orquestrado pelos casos de uso em `application/usecase/todo/`, sobrevivendo à rotação via `ViewModel`. Ações irreversíveis exibem diálogo de confirmação explícito.
 - **Temporizador do Taskmaster (`RF-004.4`):** estado baseado em timestamps reais persistido em **`execution_sessions`** (`state`, `planned_duration_seconds`, `accumulated_elapsed_seconds`, `last_resumed_at_ms`, `paused_at_ms`, `ended_at_ms`), garantindo retomada após pausa, troca de app ou *process death*.
@@ -585,12 +585,12 @@ Nenhuma ferramenta estática detecta 100% de **regras de negócio disfarçadas**
 |---|---|---|
 | **ARQ-001** | `domain/` é Kotlin puro | Nenhum arquivo em `..domain..` importa `android..`, `androidx..`, `com.google.firebase..`, `retrofit2..`, `okhttp3..`, `com.squareup.moshi..`, `..data..`, `..application..`, `..feature..` ou `..app..` |
 | **ARQ-002** | `application/` não depende de UI nem infraestrutura | Nenhum arquivo em `..application..` importa `androidx.compose..`, `android..`, `androidx.room..`, `..data..`, `..feature..` ou `..app..` |
-| **ARQ-003** | `Presentation`/`Feature` não acessa `Data` nem persistência | Nenhum arquivo em `..feature..`, `..core.designsystem..` ou `..core.ui..` importa `..data..`, `androidx.room..`, `androidx.datastore..`, `retrofit2..`, `okhttp3..` ou `com.google.firebase..` |
+| **ARQ-003** | `Presentation`/`Feature` depende apenas de `Application`, `domain/model` e `core` | Nenhum arquivo em `..feature..`, `..core.designsystem..` ou `..core.ui..` importa `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..`, `androidx.room..`, `androidx.datastore..`, `retrofit2..`, `okhttp3..`, `com.google.firebase..`, `android.speech..` ou implementações concretas de IA/transcrição; permitidos: `..application..`, `..domain.model..`, `..core.common..`, `..core.designsystem..`, `..core.ui..`, Compose/Material 3 e Android UI |
 | **ARQ-004** | `Data` depende apenas de `Domain` e `core/common` | Nenhum arquivo em `..data..` importa `androidx.compose..`, `androidx.lifecycle.ViewModel`, `..feature..`, `..application..` ou `..app..` |
 | **ARQ-005** | Isolamento total entre `Features` | Nenhum arquivo em `..feature.<X>..` importa qualquer classe de `..feature.<Y>..` (`X != Y`) |
 | **ARQ-006** | DAOs restritos à camada `Data` | Interfaces/classes `@Dao` ou `*Dao` residem exclusivamente em `..data.local.dao..` e só são referenciadas por `..data.local.db..` e `..data.repository..` |
 | **ARQ-007** | Casos de uso restritos a `Application` | Classes `*UseCase` residem exclusivamente em `..application.usecase..` e não importam Compose, Android UI ou `..data..` |
-| **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não dependem de `..data..` nem DAOs, não expõem `MutableStateFlow` público e não concentram regras de negócio ou casos de uso (verificado em conjunto com revisão técnica) |
+| **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não dependem de `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..` nem DAOs, não expõem `MutableStateFlow` público e não concentram regras de negócio ou casos de uso (verificado em conjunto com revisão técnica) |
 | **ARQ-009** | `core/common/` é Kotlin puro | Nenhum arquivo em `..core.common..` importa `android..`, `androidx..`, `..domain..`, `..application..`, `..data..`, `..feature..` ou `..app..` |
 | **ARQ-010** | `app/` é o único Composition Root | Somente classes em `..app..` podem combinar imports de `..feature..`, `..application..`, `..domain..` e `..data..` ou instanciar implementações concretas de infraestrutura |
 | **ARQ-011** | Implementações de repositório e portas pertencem a `Data` | Classes `*RepositoryImpl` (ou qualquer implementação concreta de interfaces em `..domain.repository..`) residem exclusivamente em `..data.repository..`; adaptadores concretos de `..domain.port..` residem em `..data.ai..`, `..data.speech..` ou `..data.export..` |
@@ -1198,36 +1198,53 @@ erDiagram
 
 ### 5.7. Diagramas de sequência
 
-#### 5.7.1. Criação e decomposição de tarefas (Magic ToDo)
+#### 5.7.1. Criação, observação e decomposição de tarefas (Magic ToDo)
 
 ```mermaid
 sequenceDiagram
     actor User as Usuário
     participant UI as MagicToDoScreen
     participant VM as MagicToDoViewModel
-    participant UC as DecomposeTaskUseCase
-    participant AI as AiGateway / AiProvider
-    participant Repo as TaskRepository (Room)
+    participant ObsUC as ObserveMagicToDoUseCase (Application)
+    participant CreateUC as CreateTaskUseCase (Application)
+    participant DecompUC as DecomposeTaskUseCase (Application)
+    participant AI as AiGateway (Domain Port)
+    participant TRepo as TaskRepository (Domain)
+    participant Data as TaskRepositoryImpl / Room (Data)
+
+    VM->>ObsUC: invoke(listId)
+    ObsUC->>TRepo: observeListsAndTasks(listId)
+    TRepo->>Data: delega implementação concreta
+    Data-->>ObsUC: Flow<MagicToDoData> (via TRepo)
+    ObsUC-->>VM: Flow<MagicToDoData>
+    VM-->>UI: StateFlow<MagicToDoUiState>
 
     User->>UI: Cria tarefa "Organizar mudança" e ajusta Spiciness = 4
     UI->>VM: onCreateTask(listId, title)
-    VM->>Repo: insertTask(task) [Dispatchers.IO]
-    Repo-->>VM: Flow emite lista atualizada
+    VM->>CreateUC: invoke(listId, title)
+    CreateUC->>TRepo: insertTask(task)
+    TRepo->>Data: insertTask(task) [Dispatchers.IO]
+    Data-->>ObsUC: Flow emite lista atualizada (via TRepo)
+    ObsUC-->>VM: Flow atualizado
+    VM-->>UI: UiState atualizado
     UI-->>User: Exibe tarefa imediatamente (funciona offline)
 
     User->>UI: Toca em "Decompor com IA" (varinha)
     UI->>VM: onDecomposeTask(taskId, spiciness = 4)
-    VM->>UC: invoke(taskId, spiciness = 4)
-    UC->>AI: breakdownTask(title, existingSubtasks, spiciness = 4)
+    VM->>DecompUC: invoke(taskId, spiciness = 4)
+    DecompUC->>AI: breakdownTask(title, existingSubtasks, spiciness = 4)
     alt Resposta válida da IA
-        AI-->>UC: AppResult.Success(List<SubtaskDraft>)
-        UC->>UC: Valida não-vazio, limites e sanitiza strings
-        UC->>Repo: insertSubtasksInTransaction(taskId, drafts)
-        Repo-->>VM: Flow atualiza hierarquia
+        AI-->>DecompUC: AppResult.Success(List<SubtaskDraft>)
+        DecompUC->>DecompUC: Valida não-vazio, limites e sanitiza strings
+        DecompUC->>TRepo: insertSubtasks(taskId, drafts)
+        TRepo->>Data: @Transaction Room (subtasks)
+        Data-->>ObsUC: Flow atualiza hierarquia (via TRepo)
+        ObsUC-->>VM: Flow atualizado
         UI-->>User: Exibe subtarefas (com Undo disponível)
     else Falha de rede / JSON inválido / timeout
-        AI-->>UC: AppResult.Failure(AppError)
-        UC-->>VM: Error state preservando tarefa original
+        AI-->>DecompUC: AppResult.Failure(AppError)
+        DecompUC-->>VM: AppResult.Failure(AppError)
+        VM-->>UI: Error state preservando tarefa original
         UI-->>User: Exibe Snackbar/banner amigável sem perder dados
     end
 ```
@@ -1240,9 +1257,14 @@ sequenceDiagram
     participant UI as CompilerScreen
     participant Perm as ActivityResultLauncher
     participant VM as CompilerViewModel
-    participant STT as AndroidSpeechTranscriber
-    participant AI as AiGateway / AiProvider
-    participant TodoRepo as TaskRepository (Room)
+    participant VoiceUC as TranscribeVoiceUseCase (Application)
+    participant CompileUC as CompileBrainDumpUseCase (Application)
+    participant SendUC as SendCompiledTasksUseCase (Application)
+    participant STT as SpeechTranscriber (Domain Port)
+    participant STTImpl as AndroidSpeechTranscriber (Data)
+    participant AI as AiGateway (Domain Port)
+    participant TRepo as TaskRepository (Domain)
+    participant Data as TaskRepositoryImpl / Room (Data)
 
     User->>UI: Digita texto inicial "Comprar leite." e toca no Microfone
     UI->>Perm: Verifica/solicita RECORD_AUDIO
@@ -1250,27 +1272,41 @@ sequenceDiagram
         Perm-->>UI: Granted
         UI->>VM: onStartVoiceCapture(currentText = "Comprar leite.")
         VM->>VM: Salva baseTextSnapshot = "Comprar leite."
-        VM->>STT: startListening(locale = "pt-BR")
-        STT-->>VM: TranscriptionEvent.Partial("preciso pagar")
+        VM->>VoiceUC: startListening(locale = "pt-BR")
+        VoiceUC->>STT: startListening(locale = "pt-BR")
+        STT->>STTImpl: delega ao SpeechRecognizer Android
+        STTImpl-->>STT: TranscriptionEvent.Partial("preciso pagar")
+        STT-->>VoiceUC: Partial
+        VoiceUC-->>VM: Flow<TranscriptionEvent>
         VM-->>UI: Preview parcial sem sobrescrever baseTextSnapshot
         alt Usuário cancela
             User->>UI: Toca em "Cancelar"
             UI->>VM: onCancelVoiceCapture()
-            VM->>STT: cancel()
+            VM->>VoiceUC: cancel()
+            VoiceUC->>STT: cancel()
+            STT->>STTImpl: cancel()
             VM-->>UI: Restaura exatamente "Comprar leite."
         else Usuário finaliza fala
-            STT-->>VM: TranscriptionEvent.Final("preciso pagar a conta de luz e ligar pro dentista")
+            STTImpl-->>STT: TranscriptionEvent.Final("preciso pagar a conta de luz e ligar pro dentista")
+            STT-->>VoiceUC: Final
+            VoiceUC-->>VM: Final
             VM->>VM: Concatena com espaço seguro ao baseTextSnapshot
             VM-->>UI: Campo editável exibe texto combinado
             User->>UI: Revisa/edita e toca em "Compilar"
             UI->>VM: onCompile(text)
-            VM->>AI: compile(text)
-            AI-->>VM: AppResult.Success(List<CompiledTaskDraft>)
+            VM->>CompileUC: invoke(text)
+            CompileUC->>AI: compile(text)
+            AI-->>CompileUC: AppResult.Success(List<CompiledTaskDraft>)
+            CompileUC-->>VM: AppResult.Success(drafts)
             VM-->>UI: Tela de revisão obrigatória (RN-008)
             User->>UI: Marca/edita itens e confirma "Enviar ao Magic ToDo"
             UI->>VM: onConfirmSendToMagicToDo(targetListId, selectedDrafts)
-            VM->>TodoRepo: insertCompiledTasks(targetListId, selectedDrafts)
-            TodoRepo-->>UI: Confirmação + link para lista
+            VM->>SendUC: invoke(targetListId, selectedDrafts)
+            SendUC->>TRepo: insertCompiledTasks(targetListId, selectedDrafts)
+            TRepo->>Data: @Transaction Room (tasks + subtasks)
+            Data-->>SendUC: AppResult.Success (via TRepo)
+            SendUC-->>VM: Confirmação
+            VM-->>UI: Confirmação + link para lista
         end
     else Permissão negada
         Perm-->>UI: Denied
@@ -1282,62 +1318,77 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant App as AppLifecycle / MagicToDoVM / TaskmasterVM
-    participant UC as MaterializeRecurrencesUseCase
-    participant Calc as RecurrenceScheduleCalculator
-    participant DB as Room Database (@Transaction)
+    participant Trigger as AppLifecycle / MagicToDoVM / TaskmasterVM
+    participant UC as MaterializeRecurrencesUseCase (Application)
+    participant Calc as RecurrenceScheduleCalculator (Domain Service)
+    participant RRepo as RecurrenceRepository (Domain)
+    participant Data as RecurrenceRepositoryImpl (Data)
+    participant DB as Room Database (Data)
 
-    App->>UC: invoke(todayLocalDate, lookaheadDays = 0)
-    UC->>DB: loadActiveRulesWithTemplates() [Dispatchers.IO]
-    DB-->>UC: List<RecurrenceRuleWithSubtasks>
+    Trigger->>UC: invoke(todayLocalDate, lookaheadDays = 0)
+    UC->>RRepo: loadActiveRulesWithTemplates()
+    RRepo->>Data: delega implementação concreta
+    Data->>DB: Consulta regras ativas e templates [Dispatchers.IO]
+    DB-->>Data: Entidades
+    Data-->>UC: List<RecurrenceRuleWithSubtasks> (via RRepo)
     loop Para cada regra ativa
         UC->>UC: cursorExclusive = rule.scheduledCursorDate
         alt cursorExclusive != null && todayLocalDate <= cursorExclusive
             UC->>UC: No-op para esta regra (não reavalia nem duplica T0)
         else Avaliar datas > cursorExclusive até todayLocalDate
-            UC->>DB: loadExistingOccurrenceDates(rule.id)
-            DB-->>UC: Set<LocalDate> (ACTIVE, COMPLETED, SKIPPED e DELETED)
+            UC->>RRepo: loadExistingOccurrenceDates(rule.id)
+            RRepo->>Data: delega consulta
+            Data->>DB: SELECT occurrence_date (ACTIVE, COMPLETED, SKIPPED e DELETED)
+            DB-->>Data: Datas existentes
+            Data-->>UC: Set<LocalDate> (via RRepo)
             UC->>Calc: computeScheduledOccurrences(rule, cursorExclusive, todayLocalDate)
             Calc-->>UC: Lista ordenada de (occurrenceDate, occurrenceIndex) até end_date/max_occurrences
             UC->>UC: Aplica teto MAX_CATCHUP_OCCURRENCES = 30 (mantém as 30 mais recentes <= hoje)
             opt Existem datas faltantes
-                UC->>DB: beginTransaction()
+                UC->>RRepo: materializeOccurrences(rule.id, missingOccurrences, cursorDate = todayLocalDate, catchupSkippedThroughDate)
+                RRepo->>Data: delega operação atômica
+                Data->>DB: @Transaction / beginTransaction()
                 loop Para cada (missingDate, ordinalIndex)
-                    UC->>DB: INSERT OR IGNORE INTO tasks (..., occurrence_date, due_date=missingDate, occurrence_index=ordinalIndex, status='ACTIVE')
+                    Data->>DB: INSERT OR IGNORE INTO tasks (..., occurrence_date, due_date=missingDate, occurrence_index=ordinalIndex, status='ACTIVE')
                     alt Linha inserida (changes == 1)
-                        UC->>DB: Clona RECURRENCE_TEMPLATE_SUBTASKS -> SUBTASKS (is_completed=0)
-                        UC->>DB: Incrementa generated_count e atualiza last_generated_date
+                        Data->>DB: Clona RECURRENCE_TEMPLATE_SUBTASKS -> SUBTASKS (is_completed=0)
+                        Data->>DB: Incrementa generated_count e atualiza last_generated_date
                     else Já existia (UNIQUE constraint)
-                        UC->>DB: Ignora silenciosamente (idempotência)
+                        Data->>DB: Ignora silenciosamente (idempotência)
                     end
                 end
-                UC->>DB: Atualiza scheduled_cursor_date = todayLocalDate e catchup_skipped_through_date (se houve corte)
-                UC->>DB: commitTransaction()
+                Data->>DB: Atualiza scheduled_cursor_date = todayLocalDate e catchup_skipped_through_date (se houve corte)
+                Data->>DB: commitTransaction()
+                Data-->>UC: Resultado da regra (via RRepo)
             end
         end
     end
-    UC-->>App: MaterializationSummary(createdCount, overdueCount, skippedGapCount)
+    UC-->>Trigger: MaterializationSummary(createdCount, overdueCount, skippedGapCount)
 ```
 
 #### 5.7.4. Reprodução das subtarefas na nova ocorrência
 
 ```mermaid
 sequenceDiagram
-    participant UC as MaterializeRecurrencesUseCase
-    participant DB as Room Database (@Transaction)
+    participant UC as MaterializeRecurrencesUseCase (Application)
+    participant RRepo as RecurrenceRepository (Domain)
+    participant Data as RecurrenceRepositoryImpl (Data)
+    participant DB as Room Database (Data)
 
-    Note over UC,DB: Regra possui árvore de template (ex.: T1 pai -> T2, T3 filhos; T4 raiz)
-    UC->>DB: insertOccurrenceTask(newTaskId, ruleSnapshot, revision = rule.revision)
+    Note over UC,RRepo: Regra possui árvore de template (ex.: T1 pai -> T2, T3 filhos; T4 raiz)
     UC->>UC: Cria idMap: MutableMap<templateSubtaskId, newSubtaskId>
     UC->>UC: Ordena templateSubtasks por profundidade (raízes antes de filhos)
     loop Para cada templateSubtask em ordem topológica
-        UC->>UC: newSubtaskId = UUID.randomUUID()
+        UC->>UC: newSubtaskId = IdGenerator.newId()
         UC->>UC: mappedParentId = idMap.get(parentTemplateSubtaskId)
         UC->>UC: idMap[templateSubtask.id] = newSubtaskId
-        UC->>UC: Monta SubtaskEntity(id=newSubtaskId, taskId=newTaskId, parentSubtaskId=mappedParentId, title, estimateMinutes, isCompleted=0, sortOrder)
+        UC->>UC: Monta modelo de domínio Subtask(id=newSubtaskId, taskId=newTaskId, parentSubtaskId=mappedParentId, isCompleted=false)
     end
-    UC->>DB: insertAllSubtasks(clonedSubtasks)
-    Note over DB: FK composta (parent_subtask_id, task_id) garante<br/>fisicamente que nenhum pai aponte para outra tarefa.<br/>Ocorrência nova é 100% independente.
+    UC->>RRepo: insertOccurrenceWithSubtasks(occurrenceTask, clonedSubtasks)
+    RRepo->>Data: delega operação atômica
+    Data->>Data: Mapeia modelos de domínio para TaskEntity e SubtaskEntity
+    Data->>DB: @Transaction / insertOccurrenceTask + insertAllSubtasks
+    Note over Data,DB: Transação executada exclusivamente em Data.<br/>FK composta (parent_subtask_id, task_id) garante<br/>fisicamente que nenhum pai aponte para outra tarefa.<br/>Ocorrência nova é 100% independente.
 ```
 
 #### 5.7.5. Execução de tarefas pelo Taskmaster
@@ -1347,44 +1398,84 @@ sequenceDiagram
     actor User as Usuário
     participant UI as TaskmasterScreen
     participant VM as TaskmasterViewModel
-    participant Mat as MaterializeRecurrencesUseCase
-    participant Scorer as TaskSuggestionScorer
-    participant AI as AiGateway
-    participant SRepo as SessionRepository (Room)
-    participant TRepo as TaskRepository (Room)
+    participant MatUC as MaterializeRecurrencesUseCase
+    participant ObsUC as ObserveAvailableTasksUseCase
+    participant SugUC as SuggestNextTaskUseCase
+    participant EstUC as EstimateTaskUseCase
+    participant SessUC as TaskmasterSessionUseCases
+    participant DecompUC as DecomposeTaskUseCase
+    participant CompUC as CompleteTaskUseCase
+    participant Scorer as TaskSuggestionScorer (Domain Service)
+    participant AI as AiGateway (Domain Port)
+    participant TRepo as TaskRepository (Domain)
+    participant SRepo as SessionRepository (Domain)
+    participant Data as Repositórios Impl / Room (Data)
 
     User->>UI: Abre Taskmaster e seleciona lista
     UI->>VM: onSelectList(listId)
-    VM->>Mat: invoke(today) [garante ocorrências recorrentes atualizadas]
-    VM->>TRepo: observeAvailableTasks(listId) [inclui atrasadas e avulsas]
-    TRepo-->>VM: List<TaskItem> (sem duplicar registros)
+    VM->>MatUC: invoke(today) [garante ocorrências recorrentes atualizadas]
+    VM->>ObsUC: invoke(listId)
+    ObsUC->>TRepo: observeAvailableTasks(listId) [inclui atrasadas e avulsas]
+    TRepo->>Data: delega consulta reativa
+    Data-->>ObsUC: Flow<List<TaskItem>> (via TRepo)
+    ObsUC-->>VM: Flow<List<TaskItem>> (sem duplicar registros)
+
     User->>UI: Toca em "Sugerir próxima tarefa"
     UI->>VM: onSuggestNext()
-    VM->>Scorer: rank(availableTasks, nowLocalDateTime)
-    Scorer-->>VM: Top tarefa (prazo/atraso, prioridade, categoria, hora do dia)
+    VM->>SugUC: invoke(availableTasks, nowLocalDateTime)
+    SugUC->>Scorer: rank(availableTasks, nowLocalDateTime)
+    Scorer-->>SugUC: Top tarefa (prazo/atraso, prioridade, categoria, hora do dia)
+    SugUC-->>VM: Tarefa sugerida
     UI-->>User: Apresenta tarefa escolhida
+
     User->>UI: Toca em "Iniciar"
+    UI->>VM: onStartTask(task)
     alt Tarefa sem estimativa
-        VM->>AI: estimateDuration(task.title, spiciness)
-        AI-->>VM: estimateMinutes (fallback manual se offline)
-        VM->>TRepo: updateEstimate(task.id, estimateMinutes)
+        VM->>EstUC: invoke(task.id, spiciness)
+        EstUC->>AI: estimateDuration(task.title, spiciness)
+        AI-->>EstUC: estimateMinutes (fallback manual se offline)
+        EstUC->>TRepo: updateEstimate(task.id, estimateMinutes)
+        TRepo->>Data: UPDATE tasks
+        EstUC-->>VM: Estimativa atualizada
     end
-    VM->>SRepo: startSession(taskSnapshot, plannedSeconds, state='RUNNING')
+    VM->>SessUC: startSession(taskSnapshot, plannedSeconds)
+    SessUC->>SRepo: startSession(taskSnapshot, plannedSeconds, state='RUNNING')
+    SRepo->>Data: INSERT execution_sessions
+
     opt Usuário pausa e retoma
         User->>UI: Toca em "Pausar"
-        VM->>SRepo: pauseSession(sessionId, accumulatedElapsedSeconds, pausedAtMs, state='PAUSED')
+        UI->>VM: onPauseSession()
+        VM->>SessUC: pauseSession(sessionId, accumulatedElapsedSeconds, pausedAtMs)
+        SessUC->>SRepo: pauseSession(sessionId, accumulatedElapsedSeconds, pausedAtMs, state='PAUSED')
+        SRepo->>Data: UPDATE execution_sessions
         User->>UI: Toca em "Retomar"
-        VM->>SRepo: resumeSession(sessionId, lastResumedAtMs, state='RUNNING')
+        UI->>VM: onResumeSession()
+        VM->>SessUC: resumeSession(sessionId, lastResumedAtMs)
+        SessUC->>SRepo: resumeSession(sessionId, lastResumedAtMs, state='RUNNING')
+        SRepo->>Data: UPDATE execution_sessions
     end
+
     opt Usuário sente dificuldade
         User->>UI: Toca em "Quebrar em passos"
         UI->>VM: onDecomposeCurrent()
-        VM->>AI: breakdownTask(task.title, spiciness)
-        AI-->>VM: Subtarefas -> salva na mesma task.id no Room
+        VM->>DecompUC: invoke(task.id, spiciness)
+        DecompUC->>AI: breakdownTask(task.title, spiciness)
+        AI-->>DecompUC: Subtarefas
+        DecompUC->>TRepo: insertSubtasks(task.id, drafts)
+        TRepo->>Data: @Transaction Room na mesma task.id
     end
+
     User->>UI: Toca em "Concluir"
-    VM->>SRepo: finishSessionAndCompleteTask(sessionId, task.id, state='COMPLETED')
-    TRepo-->>UI: Atualiza Taskmaster e Magic ToDo simultaneamente
+    UI->>VM: onCompleteTask()
+    VM->>CompUC: invoke(task.id)
+    CompUC->>TRepo: markCompleted(task.id, now) [sob TransactionRunner — ver 5.7.6]
+    CompUC->>SRepo: findOpenSessionByTaskId / markCompleted (se aberta)
+    TRepo->>Data: delega escrita na mesma transação Room
+    SRepo->>Data: delega consulta/escrita na mesma transação Room
+    Note over TRepo,Data: Transação atômica única coordenada por TransactionRunner<br/>e executada em Data (fluxo completo em 5.7.6).
+    Data-->>ObsUC: Flow atualiza Taskmaster e Magic ToDo simultaneamente
+    ObsUC-->>VM: Flow atualizado
+    VM-->>UI: Estado atualizado
 ```
 
 #### 5.7.6. Conclusão de uma ocorrência recorrente
@@ -1394,22 +1485,39 @@ sequenceDiagram
     actor User as Usuário
     participant UI as MagicToDo ou Taskmaster
     participant VM as ViewModel
-    participant UC as CompleteTaskUseCase
-    participant DB as Room Database (@Transaction)
+    participant UC as CompleteTaskUseCase (Application)
+    participant Tx as TransactionRunner (Domain Port)
+    participant TRepo as TaskRepository (Domain)
+    participant SRepo as SessionRepository (Domain)
+    participant Data as Room Repositories + TxRunner (Data)
+    participant DB as Room Database (Data)
 
     User->>UI: Marca ocorrência Occ#1 como concluída
     UI->>VM: onCompleteTask(taskId = Occ#1)
     VM->>UC: invoke(taskId = Occ#1)
-    UC->>DB: beginTransaction()
-    UC->>DB: UPDATE tasks SET status='COMPLETED', completed_at_ms=now, updated_at_ms=now WHERE id = Occ#1
-    UC->>DB: Busca sessão aberta (SELECT ... FROM execution_sessions WHERE task_id = Occ#1 AND state IN ('RUNNING','PAUSED'))
+    UC->>Tx: inTransaction()
+    Tx->>Data: Room withTransaction
+    Data->>DB: beginTransaction()
+    UC->>TRepo: markCompleted(taskId = Occ#1, completedAtMs = now)
+    TRepo->>Data: delega implementação concreta
+    Data->>DB: UPDATE tasks SET status='COMPLETED', completed_at_ms=now, updated_at_ms=now WHERE id = Occ#1
+    UC->>SRepo: findOpenSessionByTaskId(taskId = Occ#1)
+    SRepo->>Data: delega consulta
+    Data->>DB: SELECT ... FROM execution_sessions WHERE task_id = Occ#1 AND state IN ('RUNNING','PAUSED')
+    Data-->>UC: openSession? (via SRepo)
     opt Existe sessão aberta iniciada pelo Taskmaster para Occ#1
-        UC->>DB: UPDATE execution_sessions SET state='COMPLETED', ended_at_ms=now, last_resumed_at_ms=NULL, paused_at_ms=NULL, accumulated_elapsed_seconds=final WHERE id = openSession.id
+        UC->>SRepo: markCompleted(sessionId = openSession.id, endedAtMs = now, finalElapsed)
+        SRepo->>Data: delega implementação concreta
+        Data->>DB: UPDATE execution_sessions SET state='COMPLETED', ended_at_ms=now, last_resumed_at_ms=NULL, paused_at_ms=NULL, accumulated_elapsed_seconds=final WHERE id = openSession.id
     end
-    Note over UC,DB: Conclusão direta pelo Magic ToDo SEM sessão aberta<br/>atualiza apenas `tasks` — NÃO cria registro artificial<br/>em `execution_sessions`.
-    UC->>DB: commitTransaction()
-    Note over DB: Occ#2, Occ#N e RECURRENCE_RULES permanecem INALTERADAS.<br/>Subtarefas de Occ#1 ficam congeladas como histórico.<br/>Se Occ#1 for excluída depois, eventual sessão já registrada mantém snapshots via SET NULL.
-    DB-->>UI: Flow emite estado atualizado nas duas ferramentas
+    Data->>DB: commitTransaction()
+    DB-->>Data: Commit concluído / invalidação reativa do Room
+    Data-->>TRepo: Resultado + Flow reativo atualizado
+    TRepo-->>UC: AppResult.Success
+    UC-->>VM: Conclusão confirmada
+    VM-->>UI: Estado atualizado nas duas ferramentas (via Observe*UseCase)
+    Note over UC,SRepo: Conclusão direta pelo Magic ToDo SEM sessão aberta<br/>atualiza apenas tasks — NÃO cria registro artificial<br/>em execution_sessions.
+    Note over Data,DB: A transação atômica e todo SQL residem exclusivamente em Data.<br/>Occ#2, Occ#N e RECURRENCE_RULES permanecem INALTERADAS.<br/>Subtarefas de Occ#1 ficam congeladas como histórico.<br/>Se Occ#1 for excluída depois, eventual sessão já registrada mantém snapshots via SET NULL.
 ```
 
 ---
@@ -1880,7 +1988,7 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 | **Backup e restauração** | JUnit + Room Robolectric | Exportação JSON → validação SHA-256 → restauração limpa → paridade total; rejeição segura de backup corrompido sem destruir dados atuais | `CA-014`, `CA-015`, `RNF-010` |
 | **Transcrição (`pt-BR`)** | JUnit + `FakeSpeechTranscriber` | Máquina de estados (idle/listening/partial-opcional/final/cancel/error), preservação de `baseTextSnapshot`, fallback sem `onPartialResults`, API `< 31` vs `31+` offline e permissão negada | `CA-008`, `RNF-013`, `RNF-018` |
 | **Interface (UI)** | Compose UI Test (`compose-ui-test-junit4`) em Robolectric | Criação/edição/conclusão de tarefa, filtros, drag-and-drop, comparação lado a lado no Formalizer, telas de todas as 9 ferramentas, `48.dp` touch targets e `contentDescription` | `CA-001`..`CA-008`, `CA-017` |
-| **Arquitetura (fronteiras)** | **Konsist** (JUnit 4; fallback `ArchUnit` `1.5.1`) em `app/src/test/java/com/example/architecture/ArchitectureTest.kt` (`./gradlew :app:testDebugUnitTest`) | Pureza de `domain/` e `core/common/`, ausência de `data/`/DAO em `feature/` e `application/`, isolamento entre Features, localização de `*UseCase`/`*Dao`/`*RepositoryImpl`/`*ViewModel`, UDF (`StateFlow` imutável), DAG sem ciclos e `app/` como único Composition Root | `RNF-011`, **`ARQ-001`..`ARQ-012`** (obrigatório da Etapa 1 à 6) |
+| **Arquitetura (fronteiras)** | **Konsist** (JUnit 4; fallback `ArchUnit` `1.5.1`) em `app/src/test/java/com/example/architecture/ArchitectureTest.kt` (`./gradlew :app:testDebugUnitTest`) | Pureza de `domain/` e `core/common/`, `Presentation` impedida de importar `data/*`, `domain/{repository,port,service}/*`, Room/DAOs e impls de IA/STT (`ARQ-003`), ausência de `data/`/DAO em `application/`, isolamento entre Features, localização de `*UseCase`/`*Dao`/`*RepositoryImpl`/`*ViewModel`, UDF (`StateFlow` imutável), DAG sem ciclos e `app/` como único Composition Root | `RNF-011`, **`ARQ-001`..`ARQ-012`** (obrigatório da Etapa 1 à 6) |
 | **Desempenho** | Dataset sintético (30k tarefas / 100k subtarefas) + `EXPLAIN QUERY PLAN` + `StrictMode` | Ausência de full scans críticos, paginação do histórico, fluidez e cold start | `RNF-006`, `RNF-007`, `RNF-008`, `RNF-016` |
 
 ### 10.2. Cobertura explícita dos Testes Especiais de Recorrência
@@ -1993,7 +2101,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RF-001.16 | Remover abas vazias | `application/usecase/todo` | `RemoveEmptyTabsUseCase` | `task_lists`, `tasks` | Room + Unit | Não iniciado |
 | RF-001.17 | Marcar todas como não concluídas | `application/usecase/todo` | `BulkActionsMenu` | `tasks` (ignora `DELETED`), `subtasks` | Room + Undo | Não iniciado |
 | RF-001.18 | Limpar estimativas / concluídas / lista | `feature/magictodo` | `BulkActionsMenu` | `tasks` | Room + Undo + Dialog | Não iniciado |
-| RF-001.19 | Desfazer e refazer | `domain/service`, `feature/magictodo` | `UndoRedoStack` | `tasks`, `subtasks` | Unit `UndoRedoStack` | Não iniciado |
+| RF-001.19 | Desfazer e refazer | `domain/service`, `application/usecase/todo`, `feature/magictodo` | `UndoRedoStack` (orquestrado por casos de uso) | `tasks`, `subtasks` | Unit `UndoRedoStack` | Não iniciado |
 | RF-001.20 | Operações em lote | `feature/magictodo` | `SelectionToolbar` | `tasks`, `subtasks` | Room `@Transaction` + UI | Não iniciado |
 | RF-001.21 | Templates de tarefas e listas | `feature/magictodo` | `TemplatesSheet` | `task_templates`, `task_template_items` (FK composta) | Room + Integração | Não iniciado |
 | RF-001.22 | Exportar e importar listas | `data/export`, `application/usecase/todo` | `ExportImportSheet` (SAF) | `task_lists`, `tasks`, `subtasks`, `recurrence_rules` | Round-trip JSON/MD/ICS/CSV | Não iniciado |
@@ -2005,14 +2113,14 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RF-004.4 | Timer baseado na estimativa (pausar/retomar) | `feature/taskmaster`, `application/usecase/taskmaster` | `FocusTimerCard`, `TaskmasterSessionUseCase` | `execution_sessions` (`RUNNING`/`PAUSED`) | Unit timer + relógio falso + process death | Não iniciado |
 | RF-004.5 | Gerar estimativa automática se ausente | `application/usecase/taskmaster`, `data/ai` | `StartTaskUseCase` | `tasks.estimate_minutes` | Integração `FakeAi`/offline | Não iniciado |
 | RF-004.6 | Concluir tarefa durante execução | `application/usecase/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` (`COMPLETED`) | Integração Taskmaster ↔ ToDo + **Teste F** | Não iniciado |
-| RF-004.7 | Sugerir próxima tarefa | `feature/taskmaster`, `domain/service` | `TaskSuggestionScorer` | `tasks` | Unit scorer | Não iniciado |
-| RF-004.8 | Considerar prazos, categorias e horário | `domain/service` | `TaskSuggestionScorer` | `tasks.due_date`, `due_time`, `category_emoji` | Unit scorer cenários hora/prazo | Não iniciado |
+| RF-004.7 | Sugerir próxima tarefa | `feature/taskmaster`, `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` | `tasks` | Unit scorer | Não iniciado |
+| RF-004.8 | Considerar prazos, categorias e horário | `application/usecase/taskmaster`, `domain/service` | `TaskSuggestionScorer` | `tasks.due_date`, `due_time`, `category_emoji` | Unit scorer cenários hora/prazo | Não iniciado |
 | RF-004.9 | Decompor tarefa atual em dificuldade | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks` | Integração + Room | Não iniciado |
 | RF-005 | Professor (explicação, exemplos, profundidade) | `feature/professor` | `ProfessorScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
 | RF-006 | Consultant (contexto, opções, prós/contras) | `feature/consultant` | `ConsultantScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
 | RF-007 | Estimator (intensidade, regerar, aplicar) | `feature/estimator` | `EstimatorScreen` | `tasks.estimate_minutes`, `tool_history` | Integração Estimator ↔ ToDo | Não iniciado |
 | RF-008 | Compiler (brain dump, revisão, envio ao ToDo) | `feature/compiler`, `application/usecase/tools` | `CompilerScreen`, `ReviewDraftsSheet` | `tasks`, `subtasks`, `tool_history` | Integração + bloqueio RN-008 | Não iniciado |
-| RF-008 (Voz) | Transcrição interna pt-BR, cancelar, preservar texto | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber`, `MicButton` | Estado efêmero do `CompilerVM` | `FakeSpeechTranscriber` + permissão + API `<31`/`31+` | Não iniciado |
+| RF-008 (Voz) | Transcrição interna pt-BR, cancelar, preservar texto | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber`, `MicButton` | Estado efêmero do `CompilerVM` | `FakeSpeechTranscriber` + permissão + API `<31`/`31+` | Não iniciado |
 | RF-009 | Chef (ingredientes, equip., habilidade, envio) | `feature/chef`, `application/usecase/tools` | `ChefScreen` | `tasks`, `subtasks`, `tool_history` | `FakeAi` + envio ao ToDo | Não iniciado |
 | RF-010.1 | Configuração de recorrência e conversão de `T0` | `feature/magictodo`, `application/usecase/recurrence` | `RecurrenceConfigSheet`, `ConvertToRecurringUseCase` | `recurrence_rules`, `tasks` | Unit `RecurrenceScheduleCalculator` + **Teste A** | Não iniciado |
 | RF-010.2 | Reprodução completa de campos e subtarefas | `application/usecase/recurrence`, `data/repository` | `MaterializeRecurrencesUseCase` | `recurrence_template_subtasks` (FK composta) → `subtasks` | **Testes A e G** + Room | Não iniciado |
@@ -2078,12 +2186,12 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 |---|---|---|---|---|---|---|
 | **ARQ-001** | `domain/` | Depende apenas de Kotlin stdlib, `kotlinx.coroutines`, `java.time` e `core/common/` | Acoplar regras de negócio a Android SDK, Compose, Room, Retrofit, OkHttp, Moshi, Firebase ou camadas externas | `domainMustRemainPure` | 1–6 | Zero imports externos/de camada em `domain/` |
 | **ARQ-002** | `application/` | Depende apenas de `domain/`, `core/common/` e `kotlinx.coroutines` | Casos de uso dependerem de Compose, Android UI/`Context`/`View`, Room, `data/`, `feature/` ou `app/` | `applicationMustNotDependOnUiOrData` | 1–6 | Casos de uso sem dependência de UI ou infraestrutura |
-| **ARQ-003** | `feature/`, `core/designsystem/`, `core/ui/` | Pode depender de `application/`, `domain/model/`, `core/*` e Compose/Material 3 | Telas ou `ViewModel`s acessarem `data/`, Room, DAOs, DataStore, Retrofit, OkHttp ou Firebase | `presentationMustNotAccessData` | 1–6 | Zero acesso direto de apresentação à persistência ou SDK de rede/IA |
+| **ARQ-003** | `feature/`, `core/designsystem/`, `core/ui/` | Pode depender de `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3 e Android UI | Telas ou `ViewModel`s importarem `data/*`, `domain/repository/*`, `domain/port/*`, `domain/service/*`, Room, DAOs, DataStore, Retrofit, OkHttp, Firebase, `android.speech.*` ou impls concretas de IA/transcrição | `presentationMustNotAccessData` | 1–6 | Zero imports proibidos de `data/` ou contratos/serviços de `domain/` em `Presentation` |
 | **ARQ-004** | `data/` | Depende de `domain/`, `core/common/` e frameworks de infraestrutura | Camada de dados importar Compose, `ViewModel`, `feature/`, `application/` ou `app/` | `dataMustOnlyDependOnDomain` | 1–6 | Implementações isoladas cumprindo contratos de `domain/` |
 | **ARQ-005** | `feature/<X>` × `feature/<Y>` | Comunica-se via `application/`, `domain/model/` e navegação em `app/` | Imports diretos e acoplamento horizontal entre features distintas | `featuresMustBeIsolated` | 1–6 | Zero arestas de código entre pacotes `feature/*` distintos |
 | **ARQ-006** | `data/local/dao/` | DAOs acessados somente por `data/local/db/` e `data/repository/` | Vazamento de `@Dao`/`*Dao` para `domain/`, `application/`, `feature/` ou `app/` | `daosRestrictedToDataLayer` | 1–6 | Zero referências a DAOs fora da camada `data/` |
 | **ARQ-007** | `application/usecase/` | `*UseCase` depende apenas de `domain/` e `core/common/` | Casos de uso criados fora de `application/usecase/` ou acoplados a UI/`data/` | `useCasesRestrictedToApplication` | 1–6 | Orquestração centralizada e testável exclusivamente em `application/usecase/` |
-| **ARQ-008** | `feature/*` (`*ViewModel`) | Consome `application/`, `domain/model/`, `ViewModel` e `StateFlow` imutável | `*ViewModel` fora de `feature/`, acesso a `data/`, `MutableStateFlow` público ou regras de negócio/casos de uso no ViewModel | `viewModelsFollowMvvmUdf` + revisão | 1–6 | UDF garantido (`StateFlow` imutável) e regras fora dos ViewModels |
+| **ARQ-008** | `feature/*` (`*ViewModel`) | Consome `application/`, `domain/model/`, `ViewModel` e `StateFlow` imutável | `*ViewModel` fora de `feature/`, acesso a `data/`/`domain/repository/`/`domain/port/`/`domain/service/`/DAOs, `MutableStateFlow` público ou regras/casos de uso no ViewModel | `viewModelsFollowMvvmUdf` + revisão | 1–6 | UDF garantido (`StateFlow` imutável) e regras/contratos fora dos ViewModels |
 | **ARQ-009** | `core/common/` | Depende apenas de Kotlin stdlib, `kotlinx.coroutines` e `java.time` | Utilitários base dependerem de Android/AndroidX ou de qualquer camada do app | `coreCommonMustRemainPure` | 1–6 | Núcleo utilitário 100% puro e reutilizável |
 | **ARQ-010** | `app/` (Composition Root) | Único pacote autorizado a conectar `feature/`, `application/`, `domain/`, `data/` e `core/` | Outros pacotes combinarem `feature/` + `data/`, instanciarem infraestrutura fora de `AppContainer` ou abrigarem regras de negócio em `app/` | `onlyAppIsCompositionRoot` + revisão | 1–6 | Somente `app/` compõe implementações concretas e inicializa o app |
 | **ARQ-011** | `data/repository/` e adaptadores em `data/` | Implementações de `domain/repository/*` residem em `data/repository/`; adaptadores de `domain/port/*` em `data/{ai,speech,export}/` | Implementações concretas de repositório ou porta criadas em `domain/`, `application/`, `feature/` ou `app/` | `repositoryAndPortImplementationsInData` | 1–6 | 100% das implementações concretas confinadas à camada `data/` |

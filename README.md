@@ -585,12 +585,12 @@ Nenhuma ferramenta estática detecta 100% de **regras de negócio disfarçadas**
 |---|---|---|
 | **ARQ-001** | `domain/` é Kotlin puro | Nenhum arquivo em `..domain..` importa `android..`, `androidx..`, `com.google.firebase..`, `retrofit2..`, `okhttp3..`, `com.squareup.moshi..`, `..data..`, `..application..`, `..feature..` ou `..app..` |
 | **ARQ-002** | `application/` não depende de UI nem infraestrutura | Nenhum arquivo em `..application..` importa `androidx.compose..`, `android..`, `androidx.room..`, `..data..`, `..feature..` ou `..app..` |
-| **ARQ-003** | `Presentation`/`Feature` depende apenas de `Application`, `domain/model` e `core` | Nenhum arquivo em `..feature..`, `..core.designsystem..` ou `..core.ui..` importa `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..`, `androidx.room..`, `androidx.datastore..`, `retrofit2..`, `okhttp3..`, `com.google.firebase..`, `android.speech..` ou implementações concretas de IA/transcrição; permitidos: `..application..`, `..domain.model..`, `..core.common..`, `..core.designsystem..`, `..core.ui..`, Compose/Material 3 e Android UI |
+| **ARQ-003** | `Presentation`/`Feature` depende **somente** de dependências permitidas (allowlist + denylist) | Em `..feature..`, `..core.designsystem..` e `..core.ui..`: **proibir** `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..`, `androidx.room..`, `androidx.datastore..`, `retrofit2..`, `okhttp3..`, `com.google.firebase..`, `android.speech..` e impls concretas de IA/transcrição; **verificar explicitamente a allowlist** de imports internos/externos: apenas `..application..`, `..domain.model..`, `..core.common..`, `..core.designsystem..`, `..core.ui..`, Kotlin stdlib, `kotlinx.coroutines`, Compose/Material 3 e Android UI permitida |
 | **ARQ-004** | `Data` depende apenas de `Domain` e `core/common` | Nenhum arquivo em `..data..` importa `androidx.compose..`, `androidx.lifecycle.ViewModel`, `..feature..`, `..application..` ou `..app..` |
 | **ARQ-005** | Isolamento total entre `Features` | Nenhum arquivo em `..feature.<X>..` importa qualquer classe de `..feature.<Y>..` (`X != Y`) |
 | **ARQ-006** | DAOs restritos à camada `Data` | Interfaces/classes `@Dao` ou `*Dao` residem exclusivamente em `..data.local.dao..` e só são referenciadas por `..data.local.db..` e `..data.repository..` |
 | **ARQ-007** | Casos de uso restritos a `Application` | Classes `*UseCase` residem exclusivamente em `..application.usecase..` e não importam Compose, Android UI ou `..data..` |
-| **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não dependem de `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..` nem DAOs, não expõem `MutableStateFlow` público e não concentram regras de negócio ou casos de uso (verificado em conjunto com revisão técnica) |
+| **ARQ-008** | Convenção MVVM + UDF nos `ViewModel`s | Classes `*ViewModel` residem em `..feature..`, estendem `ViewModel`, não expõem `MutableStateFlow` público, **têm dependências internas restritas (allowlist) a `..application.usecase..`, `..domain.model..` e `..core.common..`** (impedindo `..data..`, `..domain.repository..`, `..domain.port..`, `..domain.service..` e DAOs) e não concentram regras de negócio ou casos de uso (verificado em conjunto com revisão técnica) |
 | **ARQ-009** | `core/common/` é Kotlin puro | Nenhum arquivo em `..core.common..` importa `android..`, `androidx..`, `..domain..`, `..application..`, `..data..`, `..feature..` ou `..app..` |
 | **ARQ-010** | `app/` é o único Composition Root | Somente classes em `..app..` podem combinar imports de `..feature..`, `..application..`, `..domain..` e `..data..` ou instanciar implementações concretas de infraestrutura |
 | **ARQ-011** | Implementações de repositório e portas pertencem a `Data` | Classes `*RepositoryImpl` (ou qualquer implementação concreta de interfaces em `..domain.repository..`) residem exclusivamente em `..data.repository..`; adaptadores concretos de `..domain.port..` residem em `..data.ai..`, `..data.speech..` ou `..data.export..` |
@@ -1198,7 +1198,7 @@ erDiagram
 
 ### 5.7. Diagramas de sequência
 
-#### 5.7.1. Criação, observação e decomposição de tarefas (Magic ToDo)
+#### 5.7.1. Criação, consulta, alteração e decomposição de tarefas (Magic ToDo)
 
 ```mermaid
 sequenceDiagram
@@ -1207,6 +1207,7 @@ sequenceDiagram
     participant VM as MagicToDoViewModel
     participant ObsUC as ObserveMagicToDoUseCase (Application)
     participant CreateUC as CreateTaskUseCase (Application)
+    participant UpdateUC as UpdateTaskUseCase (Application)
     participant DecompUC as DecomposeTaskUseCase (Application)
     participant AI as AiGateway (Domain Port)
     participant TRepo as TaskRepository (Domain)
@@ -1230,6 +1231,16 @@ sequenceDiagram
     ObsUC-->>VM: Flow atualizado
     VM-->>UI: UiState atualizado
     UI-->>User: Exibe tarefa imediatamente (funciona offline)
+
+    User->>UI: Edita título, notas, categoria ou prazo da tarefa
+    UI->>VM: onUpdateTask(taskUpdate)
+    VM->>UpdateUC: invoke(taskUpdate)
+    UpdateUC->>TRepo: updateTask(taskUpdate)
+    TRepo->>Data: updateTask(taskUpdate) [Dispatchers.IO]
+    Data-->>TRepo: Flow emite tarefa atualizada
+    TRepo-->>ObsUC: Flow atualizado
+    ObsUC-->>VM: Flow atualizado
+    VM-->>UI: UiState atualizado
 
     User->>UI: Toca em "Decompor com IA" (varinha)
     UI->>VM: onDecomposeTask(taskId, spiciness = 4)
@@ -2004,7 +2015,7 @@ Estimativa de referência (cenário intenso pessoal, **não** é resultado medid
 | **Backup e restauração** | JUnit + Room Robolectric | Exportação JSON → validação SHA-256 → restauração limpa → paridade total; rejeição segura de backup corrompido sem destruir dados atuais | `CA-014`, `CA-015`, `RNF-010` |
 | **Transcrição (`pt-BR`)** | JUnit + `FakeSpeechTranscriber` | Máquina de estados (idle/listening/partial-opcional/final/cancel/error), preservação de `baseTextSnapshot`, fallback sem `onPartialResults`, API `< 31` vs `31+` offline e permissão negada | `CA-008`, `RNF-013`, `RNF-018` |
 | **Interface (UI)** | Compose UI Test (`compose-ui-test-junit4`) em Robolectric | Criação/edição/conclusão de tarefa, filtros, drag-and-drop, comparação lado a lado no Formalizer, telas de todas as 9 ferramentas, `48.dp` touch targets e `contentDescription` | `CA-001`..`CA-008`, `CA-017` |
-| **Arquitetura (fronteiras)** | **Konsist** (JUnit 4; fallback `ArchUnit` `1.5.1`) em `app/src/test/java/com/example/architecture/ArchitectureTest.kt` (`./gradlew :app:testDebugUnitTest`) | Pureza de `domain/` e `core/common/`, `Presentation` impedida de importar `data/*`, `domain/{repository,port,service}/*`, Room/DAOs e impls de IA/STT (`ARQ-003`), ausência de `data/`/DAO em `application/`, isolamento entre Features, localização de `*UseCase`/`*Dao`/`*RepositoryImpl`/`*ViewModel`, UDF (`StateFlow` imutável), DAG sem ciclos e `app/` como único Composition Root | `RNF-011`, **`ARQ-001`..`ARQ-012`** (obrigatório da Etapa 1 à 6) |
+| **Arquitetura (fronteiras)** | **Konsist** (JUnit 4; fallback `ArchUnit` `1.5.1`) em `app/src/test/java/com/example/architecture/ArchitectureTest.kt` (`./gradlew :app:testDebugUnitTest`) | Pureza de `domain/` e `core/common/`, **allowlist + denylist** explícitas de `Presentation` (`ARQ-003`: apenas `application/`, `domain/model/`, `core/*`, Compose/Material 3 e Android UI; bloqueia `data/*`, `domain/{repository,port,service}/*`, Room/DAOs e impls de IA/STT), allowlist de dependências de `*ViewModel` (`ARQ-008`), ausência de `data/`/DAO em `application/`, isolamento entre Features, localização de `*UseCase`/`*Dao`/`*RepositoryImpl`/`*ViewModel`, UDF (`StateFlow` imutável), DAG sem ciclos e `app/` como único Composition Root | `RNF-011`, **`ARQ-001`..`ARQ-012`** (obrigatório da Etapa 1 à 6) |
 | **Desempenho** | Dataset sintético (30k tarefas / 100k subtarefas) + `EXPLAIN QUERY PLAN` + `StrictMode` | Ausência de full scans críticos, paginação do histórico, fluidez e cold start | `RNF-006`, `RNF-007`, `RNF-008`, `RNF-016` |
 
 ### 10.2. Cobertura explícita dos Testes Especiais de Recorrência
@@ -2104,46 +2115,46 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RF-001.3 | Concluir / reabrir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` só se já aberta) | Unit/UI + Room + **Testes J e L** | Não iniciado |
 | RF-001.4 | Adicionar, editar e remover subtarefas | `feature/magictodo`, `application/usecase/todo`, `data/local` | `SubtaskListSection` | `subtasks` (FK composta) | Room hierarquia + Teste G | Não iniciado |
 | RF-001.5 | Decompor tarefas com IA | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks`, `tool_history` | `MockWebServer` + Integração | Não iniciado |
-| RF-001.6 | Ajustar *Spiciness* da decomposição | `feature/magictodo` | `SpicinessSlider` | `tool_history`, `DataStore` | Unit prompt + UI | Não iniciado |
-| RF-001.7 | Reordenar tarefas (drag-and-drop) | `feature/magictodo` | `TaskLazyList` | `tasks.sort_order` | Room ordenação + UI | Não iniciado |
+| RF-001.6 | Ajustar *Spiciness* da decomposição | `feature/magictodo`, `application/usecase/todo` | `SpicinessSlider` (preferência via caso de uso) | `tool_history`, `DataStore` | Unit prompt + UI | Não iniciado |
+| RF-001.7 | Reordenar tarefas (drag-and-drop) | `feature/magictodo`, `application/usecase/todo` | `TaskLazyList` | `tasks.sort_order` | Room ordenação + UI | Não iniciado |
 | RF-001.8 | Categorias automáticas com emojis | `application/usecase/todo`, `data/ai` | `CategorizeTaskUseCase` | `tasks.category_*` | Unit validador + Integração | Não iniciado |
-| RF-001.9 | Filtrar tarefas por categoria | `feature/magictodo` | `CategoryFilterBar` | `tasks` (índice categoria) | Unit filtro + UI | Não iniciado |
-| RF-001.10 | Ocultar tarefas concluídas | `feature/magictodo` | `MagicToDoTopBar` | `tasks.status` | Unit filtro + UI | Não iniciado |
+| RF-001.9 | Filtrar tarefas por categoria | `feature/magictodo`, `application/usecase/todo` | `CategoryFilterBar` | `tasks` (índice categoria) | Unit filtro + UI | Não iniciado |
+| RF-001.10 | Ocultar tarefas concluídas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoTopBar` | `tasks.status` | Unit filtro + UI | Não iniciado |
 | RF-001.11 | Estimar duração individual | `application/usecase/todo`, `data/ai` | `EstimateTaskUseCase` | `tasks.estimate_minutes` | Integração + `FakeAi` | Não iniciado |
 | RF-001.12 | Estimar tarefas em conjunto | `application/usecase/todo`, `data/ai` | `EstimateBatchUseCase` | `tasks.estimate_minutes` | Integração + `FakeAi` | Não iniciado |
 | RF-001.13 | Priorizar tarefas com IA | `application/usecase/todo`, `data/ai` | `PrioritizeTasksUseCase` | `tasks.priority`, `sort_order` | Integração + validador IDs | Não iniciado |
-| RF-001.14 | Listas independentes (abas) | `feature/magictodo` | `ListTabRow` | `task_lists` | Room + UI | Não iniciado |
-| RF-001.15 | Renomear e excluir abas | `feature/magictodo` | `TabOptionsSheet` | `task_lists` (`ON DELETE RESTRICT`) | Room + UI | Não iniciado |
+| RF-001.14 | Listas independentes (abas) | `feature/magictodo`, `application/usecase/todo` | `ListTabRow`, `ObserveMagicToDoUseCase` | `task_lists` | Room + UI | Não iniciado |
+| RF-001.15 | Renomear e excluir abas | `feature/magictodo`, `application/usecase/todo` | `TabOptionsSheet` | `task_lists` (`ON DELETE RESTRICT`) | Room + UI | Não iniciado |
 | RF-001.16 | Remover abas vazias | `application/usecase/todo` | `RemoveEmptyTabsUseCase` | `task_lists`, `tasks` | Room + Unit | Não iniciado |
 | RF-001.17 | Marcar todas como não concluídas | `application/usecase/todo` | `BulkActionsMenu` | `tasks` (ignora `DELETED`), `subtasks` | Room + Undo | Não iniciado |
-| RF-001.18 | Limpar estimativas / concluídas / lista | `feature/magictodo` | `BulkActionsMenu` | `tasks` | Room + Undo + Dialog | Não iniciado |
+| RF-001.18 | Limpar estimativas / concluídas / lista | `feature/magictodo`, `application/usecase/todo` | `BulkActionsMenu` | `tasks` | Room + Undo + Dialog | Não iniciado |
 | RF-001.19 | Desfazer e refazer | `domain/service`, `application/usecase/todo`, `feature/magictodo` | `UndoRedoStack` (orquestrado por casos de uso) | `tasks`, `subtasks` | Unit `UndoRedoStack` | Não iniciado |
-| RF-001.20 | Operações em lote | `feature/magictodo` | `SelectionToolbar` | `tasks`, `subtasks` | Room `@Transaction` + UI | Não iniciado |
-| RF-001.21 | Templates de tarefas e listas | `feature/magictodo` | `TemplatesSheet` | `task_templates`, `task_template_items` (FK composta) | Room + Integração | Não iniciado |
+| RF-001.20 | Operações em lote | `feature/magictodo`, `application/usecase/todo` | `SelectionToolbar` | `tasks`, `subtasks` | Room `@Transaction` + UI | Não iniciado |
+| RF-001.21 | Templates de tarefas e listas | `feature/magictodo`, `application/usecase/todo` | `TemplatesSheet` | `task_templates`, `task_template_items` (FK composta) | Room + Integração | Não iniciado |
 | RF-001.22 | Exportar e importar listas | `data/export`, `application/usecase/todo` | `ExportImportSheet` (SAF) | `task_lists`, `tasks`, `subtasks`, `recurrence_rules` | Round-trip JSON/MD/ICS/CSV | Não iniciado |
-| RF-002 | Formalizer (tons, Spiciness, favoritos, comparação) | `feature/formalizer` | `FormalizerScreen` | `custom_tones`, `tool_history` | `FakeAi` + UI comparação | Não iniciado |
-| RF-003 | Judge (emoção/intenção, resposta, multi-turno) | `feature/judge` | `JudgeScreen` | `tool_history` (`parent_entry_id`) | `FakeAi` + validação disclaimer | Não iniciado |
-| RF-004.1 | Selecionar lista no Taskmaster | `feature/taskmaster` | `TaskmasterScreen` | `task_lists` | UI + Room | Não iniciado |
-| RF-004.2 | Exibir tarefas disponíveis | `feature/taskmaster` | `TaskPickerList` | `tasks` | Room + UI | Não iniciado |
-| RF-004.3 | Escolher próxima tarefa | `feature/taskmaster` | `TaskmasterScreen` | `tasks` | UI | Não iniciado |
-| RF-004.4 | Timer baseado na estimativa (pausar/retomar) | `feature/taskmaster`, `application/usecase/taskmaster` | `FocusTimerCard`, `TaskmasterSessionUseCase` | `execution_sessions` (`RUNNING`/`PAUSED`) | Unit timer + relógio falso + process death | Não iniciado |
-| RF-004.5 | Gerar estimativa automática se ausente | `application/usecase/taskmaster`, `data/ai` | `StartTaskUseCase` | `tasks.estimate_minutes` | Integração `FakeAi`/offline | Não iniciado |
+| RF-002 | Formalizer (tons, Spiciness, favoritos, comparação) | `feature/formalizer`, `application/usecase/tools` | `FormalizerScreen`, `FormalizeTextUseCase` | `custom_tones`, `tool_history` | `FakeAi` + UI comparação | Não iniciado |
+| RF-003 | Judge (emoção/intenção, resposta, multi-turno) | `feature/judge`, `application/usecase/tools` | `JudgeScreen`, `JudgeMessageUseCase` | `tool_history` (`parent_entry_id`) | `FakeAi` + validação disclaimer | Não iniciado |
+| RF-004.1 | Selecionar lista no Taskmaster | `feature/taskmaster`, `application/usecase/taskmaster` | `TaskmasterScreen`, `ObserveAvailableTasksUseCase` | `task_lists` | UI + Room | Não iniciado |
+| RF-004.2 | Exibir tarefas disponíveis | `feature/taskmaster`, `application/usecase/taskmaster` | `TaskPickerList`, `ObserveAvailableTasksUseCase` | `tasks` | Room + UI | Não iniciado |
+| RF-004.3 | Escolher próxima tarefa | `feature/taskmaster`, `application/usecase/taskmaster` | `TaskmasterScreen`, `ObserveAvailableTasksUseCase` | `tasks` | UI | Não iniciado |
+| RF-004.4 | Timer baseado na estimativa (pausar/retomar) | `feature/taskmaster`, `application/usecase/taskmaster` | `FocusTimerCard`, `TaskmasterSessionUseCases` | `execution_sessions` (`RUNNING`/`PAUSED`) | Unit timer + relógio falso + process death | Não iniciado |
+| RF-004.5 | Gerar estimativa automática se ausente | `application/usecase/taskmaster`, `data/ai` | `EstimateTaskUseCase` | `tasks.estimate_minutes` | Integração `FakeAi`/offline | Não iniciado |
 | RF-004.6 | Concluir tarefa durante execução | `application/usecase/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` (`COMPLETED`) | Integração Taskmaster ↔ ToDo + **Teste F** | Não iniciado |
 | RF-004.7 | Sugerir próxima tarefa | `feature/taskmaster`, `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` (via caso de uso) | `tasks` | Unit scorer | Não iniciado |
 | RF-004.8 | Considerar prazos, categorias e horário | `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` | `tasks.due_date`, `due_time`, `category_emoji` | Unit scorer cenários hora/prazo | Não iniciado |
 | RF-004.9 | Decompor tarefa atual em dificuldade | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks` | Integração + Room | Não iniciado |
-| RF-005 | Professor (explicação, exemplos, profundidade) | `feature/professor` | `ProfessorScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
-| RF-006 | Consultant (contexto, opções, prós/contras) | `feature/consultant` | `ConsultantScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
-| RF-007 | Estimator (intensidade, regerar, aplicar) | `feature/estimator` | `EstimatorScreen` | `tasks.estimate_minutes`, `tool_history` | Integração Estimator ↔ ToDo | Não iniciado |
-| RF-008 | Compiler (brain dump, revisão, envio ao ToDo) | `feature/compiler`, `application/usecase/tools` | `CompilerScreen`, `ReviewDraftsSheet` | `tasks`, `subtasks`, `tool_history` | Integração + bloqueio RN-008 | Não iniciado |
+| RF-005 | Professor (explicação, exemplos, profundidade) | `feature/professor`, `application/usecase/tools` | `ProfessorScreen`, `ExplainTopicUseCase` | `tool_history` | `FakeAi` + UI | Não iniciado |
+| RF-006 | Consultant (contexto, opções, prós/contras) | `feature/consultant`, `application/usecase/tools` | `ConsultantScreen`, `ConsultAdviceUseCase` | `tool_history` | `FakeAi` + UI | Não iniciado |
+| RF-007 | Estimator (intensidade, regerar, aplicar) | `feature/estimator`, `application/usecase/tools`, `application/usecase/todo` | `EstimatorScreen` (aplica via caso de uso) | `tasks.estimate_minutes`, `tool_history` | Integração Estimator ↔ ToDo | Não iniciado |
+| RF-008 | Compiler (brain dump, revisão, envio ao ToDo) | `feature/compiler`, `application/usecase/tools` | `CompilerScreen`, `CompileBrainDumpUseCase`, `SendCompiledTasksUseCase` | `tasks`, `subtasks`, `tool_history` | Integração + bloqueio RN-008 | Não iniciado |
 | RF-008 (Voz) | Transcrição interna pt-BR, cancelar, preservar texto | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber`, `MicButton` | Estado efêmero do `CompilerVM` | `FakeSpeechTranscriber` + permissão + API `<31`/`31+` | Não iniciado |
 | RF-009 | Chef (ingredientes, equip., habilidade, envio) | `feature/chef`, `application/usecase/tools` | `ChefScreen` | `tasks`, `subtasks`, `tool_history` | `FakeAi` + envio ao ToDo | Não iniciado |
 | RF-010.1 | Configuração de recorrência e conversão de `T0` | `feature/magictodo`, `application/usecase/recurrence` | `RecurrenceConfigSheet`, `ConvertToRecurringUseCase` | `recurrence_rules`, `tasks` | Unit `RecurrenceScheduleCalculator` + **Teste A** | Não iniciado |
 | RF-010.2 | Reprodução completa de campos e subtarefas | `application/usecase/recurrence`, `data/repository` | `MaterializeRecurrencesUseCase` | `recurrence_template_subtasks` (FK composta) → `subtasks` | **Testes A e G** + Room | Não iniciado |
 | RF-010.3 | Subtarefas iniciais não concluídas e independentes | `application/usecase/recurrence` | `MaterializeRecurrencesUseCase` | `subtasks` (FK composta) | **Testes A, B, C** | Não iniciado |
 | RF-010.4 | Edição conteúdo × agendamento, exclusão e histórico | `feature/magictodo`, `application/usecase/recurrence` | `EditRecurrenceScopeDialog` | `recurrence_rules` (`previous_rule_id`/`replaced_by_rule_id`), `tasks`, `execution_sessions` | Room tombstone + `SET NULL` + **Testes C, H, K, L** | Não iniciado |
-| RF-010.5 | Atrasos, ignoradas, excluídas e catch-up limitado | `feature/magictodo`, `domain/model` | `TaskItem.isOverdue`, `TaskItemRow` | `tasks.due_date`, `skipped_at_ms`, `deleted_at_ms`, `catchup_skipped_through_date` | **Testes D e I** | Não iniciado |
-| RF-010.6 | Integração recorrente Magic ToDo ↔ Taskmaster | `feature/magictodo`, `feature/taskmaster` | `TaskmasterScreen`, `MagicToDoScreen` | `tasks`, `recurrence_rules`, `execution_sessions` | **Testes F, J e L** | Não iniciado |
+| RF-010.5 | Atrasos, ignoradas, excluídas e catch-up limitado | `feature/magictodo`, `application/usecase/recurrence`, `domain/model` | `TaskItem.isOverdue`, `TaskItemRow` | `tasks.due_date`, `skipped_at_ms`, `deleted_at_ms`, `catchup_skipped_through_date` | **Testes D e I** | Não iniciado |
+| RF-010.6 | Integração recorrente Magic ToDo ↔ Taskmaster | `feature/magictodo`, `feature/taskmaster`, `application/usecase/recurrence`, `application/usecase/taskmaster` | `TaskmasterScreen`, `MagicToDoScreen` (integração via `Application`) | `tasks`, `recurrence_rules`, `execution_sessions` | **Testes F, J e L** | Não iniciado |
 | RF-010.7 | Idempotência, `occurrence_index` e geração sob demanda | `application/usecase/recurrence`, `data/local` | `MaterializeRecurrencesUseCase` | `UNIQUE(recurrence_rule_id, occurrence_date)`, `scheduled_cursor_date` | **Testes A, E, I e K** + stress loop | Não iniciado |
 | RNF-001 | Exclusivamente Android | `:app` | Projeto Gradle | — | Build APK | Não iniciado |
 | RNF-002 | Kotlin + Jetpack Compose | `:app` | UI Compose | — | Build/Review | Não iniciado |
@@ -2175,23 +2186,23 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RN-010 | IA não substitui dados automaticamente | `feature/*`, `application/usecase/`, `domain/port`, `data/ai` | Confirmação/preview explícito | Todas | Testes de fluxo | Não iniciado |
 | RN-011 | Compartilhamento só por integrações definidas | `feature/*` | Rotas string estruturadas | — | Review de navegação | Não iniciado |
 | RN-012 | Independência de IA para tarefas locais | `feature/magictodo`, `feature/taskmaster`, `application/usecase/`, `data/local` | Offline-first Room | `tasks`, `subtasks` | Teste `DisabledOfflineProvider` | Não iniciado |
-| CA-001 | Criar, editar e excluir tarefas | `feature/magictodo` | `MagicToDoScreen` | `tasks` | Room + UI | Não iniciado |
-| CA-002 | Decompor tarefas e editar subtarefas | `feature/magictodo` | `DecomposeTaskUseCase` | `subtasks` | Integração + UI | Não iniciado |
-| CA-003 | Reordenar tarefas e filtros | `feature/magictodo` | `TaskLazyList`, `CategoryFilterBar` | `tasks` | Room + UI | Não iniciado |
-| CA-004 | Estimar individualmente e em conjunto | `feature/magictodo`, `feature/estimator` | `EstimateTask/BatchUseCase` | `tasks` | Integração | Não iniciado |
-| CA-005 | Executar no Taskmaster e atualizar ToDo | `feature/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` | Integração + **Testes F, J e L** | Não iniciado |
-| CA-006 | Utilizar as 9 ferramentas | `feature/*` | 9 telas | Todas | Suíte UI/Integração | Não iniciado |
-| CA-007 | Enviar do Compiler ao Magic ToDo | `feature/compiler` | `ReviewDraftsSheet` | `tasks`, `subtasks` | Integração | Não iniciado |
+| CA-001 | Criar, editar e excluir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `CreateTaskUseCase`, `UpdateTaskUseCase` | `tasks` | Room + UI | Não iniciado |
+| CA-002 | Decompor tarefas e editar subtarefas | `feature/magictodo`, `application/usecase/todo` | `DecomposeTaskUseCase` | `subtasks` | Integração + UI | Não iniciado |
+| CA-003 | Reordenar tarefas e filtros | `feature/magictodo`, `application/usecase/todo` | `TaskLazyList`, `CategoryFilterBar` | `tasks` | Room + UI | Não iniciado |
+| CA-004 | Estimar individualmente e em conjunto | `feature/magictodo`, `feature/estimator`, `application/usecase/todo` | `EstimateTask/BatchUseCase` | `tasks` | Integração | Não iniciado |
+| CA-005 | Executar no Taskmaster e atualizar ToDo | `feature/taskmaster`, `application/usecase/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` | Integração + **Testes F, J e L** | Não iniciado |
+| CA-006 | Utilizar as 9 ferramentas | `feature/*`, `application/usecase/` | 9 telas + casos de uso | Todas | Suíte UI/Integração | Não iniciado |
+| CA-007 | Enviar do Compiler ao Magic ToDo | `feature/compiler`, `application/usecase/tools` | `ReviewDraftsSheet`, `SendCompiledTasksUseCase` | `tasks`, `subtasks` | Integração | Não iniciado |
 | CA-008 | Transcrever fala no Compiler | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber` | Efêmero | `FakeSpeechTranscriber` + device | Não iniciado |
-| CA-009 | Criar recorrentes com subtarefas | `feature/magictodo` | `RecurrenceConfigSheet` | `recurrence_rules`, `recurrence_template_subtasks` | **Teste A** | Não iniciado |
+| CA-009 | Criar recorrentes com subtarefas | `feature/magictodo`, `application/usecase/recurrence` | `RecurrenceConfigSheet`, `ConvertToRecurringUseCase` | `recurrence_rules`, `recurrence_template_subtasks` | **Teste A** | Não iniciado |
 | CA-010 | Ocorrências sem duplicação | `application/usecase/recurrence` | `UNIQUE` + `INSERT OR IGNORE` + cursor exclusivo | `tasks` | **Testes A, E e H** | Não iniciado |
 | CA-011 | Independência das ocorrências | `application/usecase/recurrence` | Snapshot de subtarefas | `tasks`, `subtasks` | **Teste B** | Não iniciado |
-| CA-012 | Atualizar futuras sem alterar histórico | `data/repository` | `revision` (conteúdo) × nova série (agendamento) | `recurrence_rules`, `tasks`, `subtasks` | **Testes C e K** | Não iniciado |
-| CA-013 | Executar recorrentes no Taskmaster | `feature/taskmaster` | `TaskmasterScreen` | `tasks`, `execution_sessions` | **Testes F e L** | Não iniciado |
+| CA-012 | Atualizar futuras sem alterar histórico | `application/usecase/recurrence`, `data/repository` | `revision` (conteúdo) × nova série (agendamento) | `recurrence_rules`, `tasks`, `subtasks` | **Testes C e K** | Não iniciado |
+| CA-013 | Executar recorrentes no Taskmaster | `feature/taskmaster`, `application/usecase/taskmaster` | `TaskmasterScreen`, `TaskmasterSessionUseCases` | `tasks`, `execution_sessions` | **Testes F e L** | Não iniciado |
 | CA-014 | Preservar dados após reinício | `data/local` | `AppDatabase` em arquivo | Todas | **Teste E** | Não iniciado |
-| CA-015 | Restaurar backup corretamente | `data/export` | `RestoreBackupUseCase` | Todas | Ciclo export → wipe → restore | Não iniciado |
+| CA-015 | Restaurar backup corretamente | `application/usecase/backup`, `data/export` | `RestoreBackupUseCase` | Todas | Ciclo export → wipe → restore | Não iniciado |
 | CA-016 | Migrações sem perda | `data/local/db` | `Migrations` | Todas | `MigrationTestHelper` | Não iniciado |
-| CA-017 | Funções básicas sem IA | `feature/magictodo`, `feature/taskmaster` | `DisabledOfflineProvider` | `tasks`, `subtasks` | Teste modo offline | Não iniciado |
+| CA-017 | Funções básicas sem IA | `feature/magictodo`, `feature/taskmaster`, `application/usecase/`, `domain/port` | `DisabledOfflineProvider` | `tasks`, `subtasks` | Teste modo offline | Não iniciado |
 | Testes A–L | Recorrência (A–F), FK composta (G), reagendamento (H), catch-up/`max_occurrences` (I), conclusão direta sem sessão (J), troca de agendamento (K) e sessão aberta em exclusão/regras (L) | `application/usecase/recurrence`, `data/local`, `feature/taskmaster` | `MaterializeRecurrencesUseCase`, `CompleteTaskUseCase` | `recurrence_rules`, `tasks`, `subtasks`, `execution_sessions` | `RecurrenceSpecTest` | Não iniciado |
 
 ### 12.2. Matriz de rastreabilidade arquitetural (`ARQ-001`..`ARQ-012`)
@@ -2202,12 +2213,12 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 |---|---|---|---|---|---|---|
 | **ARQ-001** | `domain/` | Depende apenas de Kotlin stdlib, `kotlinx.coroutines`, `java.time` e `core/common/` | Acoplar regras de negócio a Android SDK, Compose, Room, Retrofit, OkHttp, Moshi, Firebase ou camadas externas | `domainMustRemainPure` | 1–6 | Zero imports externos/de camada em `domain/` |
 | **ARQ-002** | `application/` | Depende apenas de `domain/`, `core/common/` e `kotlinx.coroutines` | Casos de uso dependerem de Compose, Android UI/`Context`/`View`, Room, `data/`, `feature/` ou `app/` | `applicationMustNotDependOnUiOrData` | 1–6 | Casos de uso sem dependência de UI ou infraestrutura |
-| **ARQ-003** | `feature/`, `core/designsystem/`, `core/ui/` | Pode depender de `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Compose/Material 3 e Android UI | Telas ou `ViewModel`s importarem `data/*`, `domain/repository/*`, `domain/port/*`, `domain/service/*`, Room, DAOs, DataStore, Retrofit, OkHttp, Firebase, `android.speech.*` ou impls concretas de IA/transcrição | `presentationMustNotAccessData` | 1–6 | Zero imports proibidos de `data/` ou contratos/serviços de `domain/` em `Presentation` |
+| **ARQ-003** | `feature/`, `core/designsystem/`, `core/ui/` | **Allowlist explícita:** `application/`, `domain/model/`, `core/common/`, `core/designsystem/`, `core/ui/`, Kotlin stdlib, `kotlinx.coroutines`, Compose/Material 3 e Android UI | Telas ou `ViewModel`s importarem qualquer pacote fora da allowlist — incluindo `data/*`, `domain/repository/*`, `domain/port/*`, `domain/service/*`, Room, DAOs, DataStore, Retrofit, OkHttp, Firebase, `android.speech.*` ou impls concretas de IA/transcrição | `presentationMustNotAccessData` (allowlist + denylist) | 1–6 | 100% dos imports de `Presentation` dentro da allowlist e zero imports proibidos |
 | **ARQ-004** | `data/` | Depende de `domain/`, `core/common/` e frameworks de infraestrutura | Camada de dados importar Compose, `ViewModel`, `feature/`, `application/` ou `app/` | `dataMustOnlyDependOnDomain` | 1–6 | Implementações isoladas cumprindo contratos de `domain/` |
 | **ARQ-005** | `feature/<X>` × `feature/<Y>` | Comunica-se via `application/`, `domain/model/` e navegação em `app/` | Imports diretos e acoplamento horizontal entre features distintas | `featuresMustBeIsolated` | 1–6 | Zero arestas de código entre pacotes `feature/*` distintos |
 | **ARQ-006** | `data/local/dao/` | DAOs acessados somente por `data/local/db/` e `data/repository/` | Vazamento de `@Dao`/`*Dao` para `domain/`, `application/`, `feature/` ou `app/` | `daosRestrictedToDataLayer` | 1–6 | Zero referências a DAOs fora da camada `data/` |
 | **ARQ-007** | `application/usecase/` | `*UseCase` depende apenas de `domain/` e `core/common/` | Casos de uso criados fora de `application/usecase/` ou acoplados a UI/`data/` | `useCasesRestrictedToApplication` | 1–6 | Orquestração centralizada e testável exclusivamente em `application/usecase/` |
-| **ARQ-008** | `feature/*` (`*ViewModel`) | Consome `application/`, `domain/model/`, `ViewModel` e `StateFlow` imutável | `*ViewModel` fora de `feature/`, acesso a `data/`/`domain/repository/`/`domain/port/`/`domain/service/`/DAOs, `MutableStateFlow` público ou regras/casos de uso no ViewModel | `viewModelsFollowMvvmUdf` + revisão | 1–6 | UDF garantido (`StateFlow` imutável) e regras/contratos fora dos ViewModels |
+| **ARQ-008** | `feature/*` (`*ViewModel`) | **Allowlist interna:** `application/usecase/`, `domain/model/`, `core/common/`, `ViewModel`, `StateFlow` imutável e `kotlinx.coroutines` | `*ViewModel` fora de `feature/`, qualquer dependência fora da allowlist (incl. `data/`, `domain/repository/`, `domain/port/`, `domain/service/`, DAOs), `MutableStateFlow` público ou regras/casos de uso no ViewModel | `viewModelsFollowMvvmUdf` (allowlist + revisão) | 1–6 | UDF garantido (`StateFlow` imutável) e dependências restritas a `Application` + `domain/model` |
 | **ARQ-009** | `core/common/` | Depende apenas de Kotlin stdlib, `kotlinx.coroutines` e `java.time` | Utilitários base dependerem de Android/AndroidX ou de qualquer camada do app | `coreCommonMustRemainPure` | 1–6 | Núcleo utilitário 100% puro e reutilizável |
 | **ARQ-010** | `app/` (Composition Root) | Único pacote autorizado a conectar `feature/`, `application/`, `domain/`, `data/` e `core/` | Outros pacotes combinarem `feature/` + `data/`, instanciarem infraestrutura fora de `AppContainer` ou abrigarem regras de negócio em `app/` | `onlyAppIsCompositionRoot` + revisão | 1–6 | Somente `app/` compõe implementações concretas e inicializa o app |
 | **ARQ-011** | `data/repository/` e adaptadores em `data/` | Implementações de `domain/repository/*` residem em `data/repository/`; adaptadores de `domain/port/*` em `data/{ai,speech,export}/` | Implementações concretas de repositório ou porta criadas em `domain/`, `application/`, `feature/` ou `app/` | `repositoryAndPortImplementationsInData` | 1–6 | 100% das implementações concretas confinadas à camada `data/` |

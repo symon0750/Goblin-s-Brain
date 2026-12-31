@@ -535,7 +535,7 @@ com.example/                       # namespace mantido; applicationId ajustado n
 ### 4.6. Gerenciamento de estado (MVVM + UDF)
 
 - **Ciclo unidirecional (UDF):** `View (Compose)` emite eventos selados (`UiEvent`/ações do `ViewModel`) → `ViewModel` aciona casos de uso em `application/usecase/` → estado retorna em `StateFlow<FeatureUiState>` imutável coletado com `collectAsStateWithLifecycle()`.
-- **Fonte reativa única via `Application`:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas pelos `ViewModel`s exclusivamente por meio de `Flow` exposto por **casos de uso de consulta em `application/usecase/`** (ex.: `ObserveMagicToDoUseCase`, `ObserveAvailableTasksUseCase`), que delegam aos contratos de `domain/repository/` (implementados pelo Room em `data/repository/`). **Nenhum `ViewModel` observa repositórios do `Domain` diretamente**; mutações refletem automaticamente em **Magic ToDo** e **Taskmaster** (`RN-001`, `RN-002`).
+- **Fonte reativa única via `Application`:** listas de tarefas, subtarefas, ocorrências e regras recorrentes são observadas pelos `ViewModel`s exclusivamente por meio de `Flow` exposto por **casos de uso de consulta em `application/usecase/`** (ex.: `ObserveMagicToDoUseCase`, `ObserveAvailableTasksUseCase`), que delegam aos contratos de `domain/repository/` (implementados pelo Room em `data/repository/`). Fluxo obrigatório: **`Presentation → Application → Domain Repository Contract → Data Implementation → Room`**, com o retorno reativo seguindo exatamente o caminho inverso (**`Room → Data Implementation → Domain Repository Contract → Application → Presentation`**). **Nenhum `ViewModel` observa repositórios do `Domain` diretamente**; mutações refletem automaticamente em **Magic ToDo** e **Taskmaster** (`RN-001`, `RN-002`).
 - **Estados selados:** operações assíncronas de IA e transcrição usam `sealed interface` (`Idle`, `Loading`/`Listening`, `Success`, `Error`), impedindo estados impossíveis e preservando sempre o texto digitado (`RNF-009`, `RN-010`).
 - **Undo/Redo no Magic ToDo (`RF-001.19`):** `UndoRedoStack` em `domain/service/` (Command Pattern em memória, limite de 30 comandos reversíveis) orquestrado pelos casos de uso em `application/usecase/todo/`, sobrevivendo à rotação via `ViewModel`. Ações irreversíveis exibem diálogo de confirmação explícito.
 - **Temporizador do Taskmaster (`RF-004.4`):** estado baseado em timestamps reais persistido em **`execution_sessions`** (`state`, `planned_duration_seconds`, `accumulated_elapsed_seconds`, `last_resumed_at_ms`, `paused_at_ms`, `ended_at_ms`), garantindo retomada após pausa, troca de app ou *process death*.
@@ -1215,7 +1215,8 @@ sequenceDiagram
     VM->>ObsUC: invoke(listId)
     ObsUC->>TRepo: observeListsAndTasks(listId)
     TRepo->>Data: delega implementação concreta
-    Data-->>ObsUC: Flow<MagicToDoData> (via TRepo)
+    Data-->>TRepo: Flow<MagicToDoData>
+    TRepo-->>ObsUC: Flow<MagicToDoData>
     ObsUC-->>VM: Flow<MagicToDoData>
     VM-->>UI: StateFlow<MagicToDoUiState>
 
@@ -1224,7 +1225,8 @@ sequenceDiagram
     VM->>CreateUC: invoke(listId, title)
     CreateUC->>TRepo: insertTask(task)
     TRepo->>Data: insertTask(task) [Dispatchers.IO]
-    Data-->>ObsUC: Flow emite lista atualizada (via TRepo)
+    Data-->>TRepo: Flow emite lista atualizada
+    TRepo-->>ObsUC: Flow atualizado
     ObsUC-->>VM: Flow atualizado
     VM-->>UI: UiState atualizado
     UI-->>User: Exibe tarefa imediatamente (funciona offline)
@@ -1238,8 +1240,10 @@ sequenceDiagram
         DecompUC->>DecompUC: Valida não-vazio, limites e sanitiza strings
         DecompUC->>TRepo: insertSubtasks(taskId, drafts)
         TRepo->>Data: @Transaction Room (subtasks)
-        Data-->>ObsUC: Flow atualiza hierarquia (via TRepo)
+        Data-->>TRepo: Flow atualiza hierarquia
+        TRepo-->>ObsUC: Flow atualizado
         ObsUC-->>VM: Flow atualizado
+        VM-->>UI: UiState atualizado
         UI-->>User: Exibe subtarefas (com Undo disponível)
     else Falha de rede / JSON inválido / timeout
         AI-->>DecompUC: AppResult.Failure(AppError)
@@ -1304,7 +1308,8 @@ sequenceDiagram
             VM->>SendUC: invoke(targetListId, selectedDrafts)
             SendUC->>TRepo: insertCompiledTasks(targetListId, selectedDrafts)
             TRepo->>Data: @Transaction Room (tasks + subtasks)
-            Data-->>SendUC: AppResult.Success (via TRepo)
+            Data-->>TRepo: AppResult.Success
+            TRepo-->>SendUC: AppResult.Success
             SendUC-->>VM: Confirmação
             VM-->>UI: Confirmação + link para lista
         end
@@ -1330,7 +1335,8 @@ sequenceDiagram
     RRepo->>Data: delega implementação concreta
     Data->>DB: Consulta regras ativas e templates [Dispatchers.IO]
     DB-->>Data: Entidades
-    Data-->>UC: List<RecurrenceRuleWithSubtasks> (via RRepo)
+    Data-->>RRepo: List<RecurrenceRuleWithSubtasks>
+    RRepo-->>UC: List<RecurrenceRuleWithSubtasks>
     loop Para cada regra ativa
         UC->>UC: cursorExclusive = rule.scheduledCursorDate
         alt cursorExclusive != null && todayLocalDate <= cursorExclusive
@@ -1340,7 +1346,8 @@ sequenceDiagram
             RRepo->>Data: delega consulta
             Data->>DB: SELECT occurrence_date (ACTIVE, COMPLETED, SKIPPED e DELETED)
             DB-->>Data: Datas existentes
-            Data-->>UC: Set<LocalDate> (via RRepo)
+            Data-->>RRepo: Set<LocalDate>
+            RRepo-->>UC: Set<LocalDate>
             UC->>Calc: computeScheduledOccurrences(rule, cursorExclusive, todayLocalDate)
             Calc-->>UC: Lista ordenada de (occurrenceDate, occurrenceIndex) até end_date/max_occurrences
             UC->>UC: Aplica teto MAX_CATCHUP_OCCURRENCES = 30 (mantém as 30 mais recentes <= hoje)
@@ -1359,7 +1366,9 @@ sequenceDiagram
                 end
                 Data->>DB: Atualiza scheduled_cursor_date = todayLocalDate e catchup_skipped_through_date (se houve corte)
                 Data->>DB: commitTransaction()
-                Data-->>UC: Resultado da regra (via RRepo)
+                DB-->>Data: Commit concluído
+                Data-->>RRepo: Resultado da regra
+                RRepo-->>UC: Resultado da regra
             end
         end
     end
@@ -1388,6 +1397,9 @@ sequenceDiagram
     RRepo->>Data: delega operação atômica
     Data->>Data: Mapeia modelos de domínio para TaskEntity e SubtaskEntity
     Data->>DB: @Transaction / insertOccurrenceTask + insertAllSubtasks
+    DB-->>Data: Commit concluído
+    Data-->>RRepo: AppResult.Success
+    RRepo-->>UC: AppResult.Success
     Note over Data,DB: Transação executada exclusivamente em Data.<br/>FK composta (parent_subtask_id, task_id) garante<br/>fisicamente que nenhum pai aponte para outra tarefa.<br/>Ocorrência nova é 100% independente.
 ```
 
@@ -1417,7 +1429,8 @@ sequenceDiagram
     VM->>ObsUC: invoke(listId)
     ObsUC->>TRepo: observeAvailableTasks(listId) [inclui atrasadas e avulsas]
     TRepo->>Data: delega consulta reativa
-    Data-->>ObsUC: Flow<List<TaskItem>> (via TRepo)
+    Data-->>TRepo: Flow<List<TaskItem>>
+    TRepo-->>ObsUC: Flow<List<TaskItem>>
     ObsUC-->>VM: Flow<List<TaskItem>> (sem duplicar registros)
 
     User->>UI: Toca em "Sugerir próxima tarefa"
@@ -1473,7 +1486,8 @@ sequenceDiagram
     TRepo->>Data: delega escrita na mesma transação Room
     SRepo->>Data: delega consulta/escrita na mesma transação Room
     Note over TRepo,Data: Transação atômica única coordenada por TransactionRunner<br/>e executada em Data (fluxo completo em 5.7.6).
-    Data-->>ObsUC: Flow atualiza Taskmaster e Magic ToDo simultaneamente
+    Data-->>TRepo: Flow atualiza Taskmaster e Magic ToDo simultaneamente
+    TRepo-->>ObsUC: Flow atualizado
     ObsUC-->>VM: Flow atualizado
     VM-->>UI: Estado atualizado
 ```
@@ -1504,7 +1518,9 @@ sequenceDiagram
     UC->>SRepo: findOpenSessionByTaskId(taskId = Occ#1)
     SRepo->>Data: delega consulta
     Data->>DB: SELECT ... FROM execution_sessions WHERE task_id = Occ#1 AND state IN ('RUNNING','PAUSED')
-    Data-->>UC: openSession? (via SRepo)
+    DB-->>Data: openSession?
+    Data-->>SRepo: openSession?
+    SRepo-->>UC: openSession?
     opt Existe sessão aberta iniciada pelo Taskmaster para Occ#1
         UC->>SRepo: markCompleted(sessionId = openSession.id, endedAtMs = now, finalElapsed)
         SRepo->>Data: delega implementação concreta
@@ -2083,10 +2099,10 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 
 | ID | Descrição | Módulo / Pacote | Componente ou tela | Entidade(s) de dados | Teste correspondente | Estado |
 |---|---|---|---|---|---|---|
-| RF-001.1 | Criar tarefas manualmente | `feature/magictodo` | `MagicToDoScreen`, `TaskEditor` | `tasks`, `task_lists` | Unit/UI + Room CRUD | Não iniciado |
-| RF-001.2 | Editar e excluir tarefas | `feature/magictodo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` finalizada se aberta) | Unit/UI + Room CRUD + **Teste L** | Não iniciado |
+| RF-001.1 | Criar tarefas manualmente | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskEditor`, `CreateTaskUseCase` | `tasks`, `task_lists` | Unit/UI + Room CRUD | Não iniciado |
+| RF-001.2 | Editar e excluir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` finalizada se aberta) | Unit/UI + Room CRUD + **Teste L** | Não iniciado |
 | RF-001.3 | Concluir / reabrir tarefas | `feature/magictodo`, `application/usecase/todo` | `MagicToDoScreen`, `TaskItemRow` | `tasks` (`execution_sessions` só se já aberta) | Unit/UI + Room + **Testes J e L** | Não iniciado |
-| RF-001.4 | Adicionar, editar e remover subtarefas | `feature/magictodo`, `data/local` | `SubtaskListSection` | `subtasks` (FK composta) | Room hierarquia + Teste G | Não iniciado |
+| RF-001.4 | Adicionar, editar e remover subtarefas | `feature/magictodo`, `application/usecase/todo`, `data/local` | `SubtaskListSection` | `subtasks` (FK composta) | Room hierarquia + Teste G | Não iniciado |
 | RF-001.5 | Decompor tarefas com IA | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks`, `tool_history` | `MockWebServer` + Integração | Não iniciado |
 | RF-001.6 | Ajustar *Spiciness* da decomposição | `feature/magictodo` | `SpicinessSlider` | `tool_history`, `DataStore` | Unit prompt + UI | Não iniciado |
 | RF-001.7 | Reordenar tarefas (drag-and-drop) | `feature/magictodo` | `TaskLazyList` | `tasks.sort_order` | Room ordenação + UI | Não iniciado |
@@ -2113,8 +2129,8 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RF-004.4 | Timer baseado na estimativa (pausar/retomar) | `feature/taskmaster`, `application/usecase/taskmaster` | `FocusTimerCard`, `TaskmasterSessionUseCase` | `execution_sessions` (`RUNNING`/`PAUSED`) | Unit timer + relógio falso + process death | Não iniciado |
 | RF-004.5 | Gerar estimativa automática se ausente | `application/usecase/taskmaster`, `data/ai` | `StartTaskUseCase` | `tasks.estimate_minutes` | Integração `FakeAi`/offline | Não iniciado |
 | RF-004.6 | Concluir tarefa durante execução | `application/usecase/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` (`COMPLETED`) | Integração Taskmaster ↔ ToDo + **Teste F** | Não iniciado |
-| RF-004.7 | Sugerir próxima tarefa | `feature/taskmaster`, `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` | `tasks` | Unit scorer | Não iniciado |
-| RF-004.8 | Considerar prazos, categorias e horário | `application/usecase/taskmaster`, `domain/service` | `TaskSuggestionScorer` | `tasks.due_date`, `due_time`, `category_emoji` | Unit scorer cenários hora/prazo | Não iniciado |
+| RF-004.7 | Sugerir próxima tarefa | `feature/taskmaster`, `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` (via caso de uso) | `tasks` | Unit scorer | Não iniciado |
+| RF-004.8 | Considerar prazos, categorias e horário | `application/usecase/taskmaster`, `domain/service` | `SuggestNextTaskUseCase`, `TaskSuggestionScorer` | `tasks.due_date`, `due_time`, `category_emoji` | Unit scorer cenários hora/prazo | Não iniciado |
 | RF-004.9 | Decompor tarefa atual em dificuldade | `application/usecase/todo`, `data/ai` | `DecomposeTaskUseCase` | `subtasks` | Integração + Room | Não iniciado |
 | RF-005 | Professor (explicação, exemplos, profundidade) | `feature/professor` | `ProfessorScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
 | RF-006 | Consultant (contexto, opções, prós/contras) | `feature/consultant` | `ConsultantScreen` | `tool_history` | `FakeAi` + UI | Não iniciado |
@@ -2137,18 +2153,18 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RNF-006 | Evitar carga histórica desnecessária | `data/local/dao` | Consultas com `status` e `LIMIT` | `tasks`, `execution_sessions`, `tool_history` | Dataset sintético | Não iniciado |
 | RNF-007 | Consultas otimizadas e índices | `data/local/entity` | Índices compostos (Seção 6.4) | `tasks`, `subtasks`, `execution_sessions`, `tool_history` | `EXPLAIN QUERY PLAN` | Não iniciado |
 | RNF-008 | Sem operações pesadas na Main thread | `data/`, `application/` | `Dispatchers.IO/Default` | — | `StrictMode` (debug) | Não iniciado |
-| RNF-009 | Sem perda em falhas de IA/rede | `feature/`, `domain/` | `UiState` selado | — | Testes de erro IA | Não iniciado |
-| RNF-010 | Backup e restauração | `data/export`, `feature/settings` | `BackupJsonCodec`, `RestoreBackupUseCase` | Todas as tabelas | Ciclo export → wipe → restore | Não iniciado |
+| RNF-009 | Sem perda em falhas de IA/rede | `feature/`, `application/usecase/`, `domain/model/` | `UiState` selado | — | Testes de erro IA | Não iniciado |
+| RNF-010 | Backup e restauração | `data/export`, `application/usecase/backup`, `feature/settings` | `BackupJsonCodec`, `RestoreBackupUseCase` | Todas as tabelas | Ciclo export → wipe → restore | Não iniciado |
 | RNF-011 | Separação domínio × aplicação × infraestrutura | `domain/`, `application/`, `data/`, `feature/`, `app/` | Clean Architecture + MVVM + UDF (`ADR-001`) | — | `ArchitectureTest` (`ARQ-001`..`ARQ-012`) | Não iniciado |
 | RNF-012 | Testes automatizados para regras críticas | `app/src/test` | Suítes JUnit/Robolectric | — | `./gradlew testDebugUnitTest` | Não iniciado |
-| RNF-013 | Tratar permissões e erros de transcrição | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber` | — | Testes permissão/erro/API | Não iniciado |
+| RNF-013 | Tratar permissões e erros de transcrição | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber` | — | Testes permissão/erro/API | Não iniciado |
 | RNF-014 | Provedor IA substituível | `domain/port`, `data/ai` | `AiProvider` | — | Teste troca de `FakeAiProvider` | Não iniciado |
 | RNF-015 | Integridade diante de falhas/crashes | `data/local` | `@Transaction`, WAL, `foreign_keys=ON`, FKs compostas | Todas as tabelas | Testes rollback + Teste G | Não iniciado |
 | RNF-016 | Persistência e longevidade multi-ano | `data/local`, `data/export` | UUID, dual-date, `ON DELETE SET NULL`/`RESTRICT`, backup | Todas as tabelas | Dataset 30k + migração | Não iniciado |
 | RNF-017 | IA segura, validada e sem chave hardcoded | `data/ai` | `SchemaValidators`, Play Integrity / Keystore | `tool_history` | Audit código + testes JSON | Não iniciado |
-| RNF-018 | Transcrição `pt-BR` revisável | `data/speech`, `feature/compiler` | `AndroidSpeechTranscriber` | — | Testes máquina de estados | Não iniciado |
+| RNF-018 | Transcrição `pt-BR` revisável | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber` | — | Testes máquina de estados | Não iniciado |
 | RN-001 | Magic ToDo é fonte principal | `data/repository` | `TaskRepository` | `tasks` | Integração | Não iniciado |
-| RN-002 | Taskmaster não duplica tarefas | `feature/taskmaster` | `TaskmasterViewModel` | `tasks` | Integração **Teste F** | Não iniciado |
+| RN-002 | Taskmaster não duplica tarefas | `feature/taskmaster`, `application/usecase/taskmaster` | `TaskmasterViewModel`, `ObserveAvailableTasksUseCase` | `tasks` | Integração **Teste F** | Não iniciado |
 | RN-003 | Ocorrência recorrente independente | `application/usecase/recurrence` | `MaterializeRecurrencesUseCase` | `tasks`, `subtasks` | **Teste B** | Não iniciado |
 | RN-004 | Definição não é executável | `data/local` | `recurrence_rules` ≠ `tasks` | `recurrence_rules`, `tasks` | Room query Taskmaster | Não iniciado |
 | RN-005 | Conclusão não afeta outras ocorrências | `application/usecase/taskmaster` | `CompleteTaskUseCase` | `tasks` | **Teste B** | Não iniciado |
@@ -2156,9 +2172,9 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | RN-007 | Edição futura não reescreve histórico | `data/repository` | `revision` + snapshot | `recurrence_rules`, `tasks`, `subtasks` | **Teste C** | Não iniciado |
 | RN-008 | Revisão obrigatória no Compiler | `feature/compiler` | `ReviewDraftsSheet` | `tasks` | UI/Integração | Não iniciado |
 | RN-009 | Estimativa é previsão, não prazo rígido | `feature/taskmaster` | `FocusTimerCard` | `tasks.estimate_minutes` | Unit/UI | Não iniciado |
-| RN-010 | IA não substitui dados automaticamente | `feature/*`, `data/ai` | Confirmação/preview explícito | Todas | Testes de fluxo | Não iniciado |
+| RN-010 | IA não substitui dados automaticamente | `feature/*`, `application/usecase/`, `domain/port`, `data/ai` | Confirmação/preview explícito | Todas | Testes de fluxo | Não iniciado |
 | RN-011 | Compartilhamento só por integrações definidas | `feature/*` | Rotas string estruturadas | — | Review de navegação | Não iniciado |
-| RN-012 | Independência de IA para tarefas locais | `feature/magictodo`, `feature/taskmaster` | Offline-first Room | `tasks`, `subtasks` | Teste `DisabledOfflineProvider` | Não iniciado |
+| RN-012 | Independência de IA para tarefas locais | `feature/magictodo`, `feature/taskmaster`, `application/usecase/`, `data/local` | Offline-first Room | `tasks`, `subtasks` | Teste `DisabledOfflineProvider` | Não iniciado |
 | CA-001 | Criar, editar e excluir tarefas | `feature/magictodo` | `MagicToDoScreen` | `tasks` | Room + UI | Não iniciado |
 | CA-002 | Decompor tarefas e editar subtarefas | `feature/magictodo` | `DecomposeTaskUseCase` | `subtasks` | Integração + UI | Não iniciado |
 | CA-003 | Reordenar tarefas e filtros | `feature/magictodo` | `TaskLazyList`, `CategoryFilterBar` | `tasks` | Room + UI | Não iniciado |
@@ -2166,7 +2182,7 @@ O desenvolvimento está dividido em **6 etapas sequenciais** respeitando depend�
 | CA-005 | Executar no Taskmaster e atualizar ToDo | `feature/taskmaster` | `CompleteTaskUseCase` | `tasks`, `execution_sessions` | Integração + **Testes F, J e L** | Não iniciado |
 | CA-006 | Utilizar as 9 ferramentas | `feature/*` | 9 telas | Todas | Suíte UI/Integração | Não iniciado |
 | CA-007 | Enviar do Compiler ao Magic ToDo | `feature/compiler` | `ReviewDraftsSheet` | `tasks`, `subtasks` | Integração | Não iniciado |
-| CA-008 | Transcrever fala no Compiler | `feature/compiler`, `data/speech` | `AndroidSpeechTranscriber` | Efêmero | `FakeSpeechTranscriber` + device | Não iniciado |
+| CA-008 | Transcrever fala no Compiler | `feature/compiler`, `application/usecase/tools`, `domain/port`, `data/speech` | `TranscribeVoiceUseCase`, `SpeechTranscriber`, `AndroidSpeechTranscriber` | Efêmero | `FakeSpeechTranscriber` + device | Não iniciado |
 | CA-009 | Criar recorrentes com subtarefas | `feature/magictodo` | `RecurrenceConfigSheet` | `recurrence_rules`, `recurrence_template_subtasks` | **Teste A** | Não iniciado |
 | CA-010 | Ocorrências sem duplicação | `application/usecase/recurrence` | `UNIQUE` + `INSERT OR IGNORE` + cursor exclusivo | `tasks` | **Testes A, E e H** | Não iniciado |
 | CA-011 | Independência das ocorrências | `application/usecase/recurrence` | Snapshot de subtarefas | `tasks`, `subtasks` | **Teste B** | Não iniciado |
